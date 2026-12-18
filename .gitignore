@@ -5,3 +5,8 @@
 
 /.claude
 /.codex
+
+node_modules/
+dist/
+.vscode-test/
+*.vsix

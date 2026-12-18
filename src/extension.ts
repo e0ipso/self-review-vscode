@@ -1,0 +1,502 @@
+import * as v from 'vscode';
+import * as core from '@self-review/core';
+import { randomUUID } from 'node:crypto';
+import { join, relative, sep, basename, dirname } from 'node:path';
+import { Review } from './review';
+import { Images } from './images';
+import { UI, Display } from './ui';
+import { capture, fence, linesOf, mapLine, pathOf, shift, verify } from './model';
+import { gitRef, load, sourceFor, widen } from './source';
+import { guide, openConfig, pickXml, projectConfig, userConfig } from './commands';
+
+type Change = { uri: v.Uri; status: number };
+type Repository = {
+  rootUri: v.Uri;
+  state: {
+    indexChanges: Change[];
+    workingTreeChanges: Change[];
+    untrackedChanges: Change[];
+    mergeChanges: Change[];
+    onDidChange: v.Event<void>;
+  };
+};
+const reviews: Review[] = [];
+const report = (e: unknown) => {
+  void v.window.showErrorMessage('Self-review: ' + (e instanceof Error ? e.message : String(e)));
+};
+const relativePath = (r: Review, uri: v.Uri) =>
+  relative(r.root, gitRef(uri.query)?.path ?? uri.fsPath)
+    .split(sep)
+    .join('/');
+const owns = (r: Review, u: v.Uri) => {
+  const path = relativePath(r, u);
+  return path !== '..' && !path.startsWith('../') && !path.startsWith('/');
+};
+
+export async function activate(context: v.ExtensionContext) {
+  if (!context.storageUri) return;
+  const storage = context.storageUri.fsPath;
+  const api = (await v.extensions.getExtension('vscode.git')!.activate()).getAPI(1) as {
+    repositories: Repository[];
+    onDidOpenRepository: v.Event<Repository>;
+  };
+  const controller = v.comments.createCommentController('selfReview', 'Self-review');
+  const images = new Images(join(storage, 'attachments'));
+  const ui = new UI(reviews, controller, images);
+  const register = (...items: v.Disposable[]) => context.subscriptions.push(...items);
+  register(
+    ui,
+    controller,
+    images.register(),
+    v.window.registerTreeDataProvider('selfReview.files', ui),
+    v.workspace.registerTextDocumentContentProvider('self-review-empty', {
+      provideTextDocumentContent: () => '',
+    }),
+    v.workspace.registerTextDocumentContentProvider('self-review-review', {
+      provideTextDocumentContent: (uri) => {
+        const n = reviews.flatMap((r) => r.model.notes).find((n) => n.id === uri.query);
+        return n?.filePath ? 'Stale comment · ' + n.filePath : 'Review comment';
+      },
+    }),
+  );
+  const repo = (r: Review) => api.repositories.find((x) => x.rootUri.fsPath === r.root);
+  const find = (uri?: v.Uri) =>
+    uri
+      ? reviews.filter((r) => owns(r, uri)).sort((a, b) => b.root.length - a.root.length)[0]
+      : undefined;
+  const choose = async (uri?: v.Uri, active = false) => {
+    const list = reviews.filter((r) => !active || r.base);
+    if (!list.length)
+      throw Error(active ? 'Start a review first.' : 'Open a local Git repository first.');
+    const match = find(uri ?? v.window.activeTextEditor?.document.uri);
+    if (match && list.includes(match)) return match;
+    if (list.length === 1) return list[0];
+    return (
+      await v.window.showQuickPick(
+        list.map((r) => ({ label: basename(r.root), description: r.root, r })),
+        { title: 'Choose repository' },
+      )
+    )?.r;
+  };
+  async function start(r: Review, base = 'HEAD', path?: string, activation = false) {
+    if (r.base) return true;
+    if (r.draft.exists) {
+      const action = await v.window.showWarningMessage(
+        'Restore the saved review for ' + basename(r.root) + '?',
+        { modal: !activation },
+        'Restore',
+        'Discard draft',
+      );
+      if (!action || r.base) return false;
+      if (action === 'Restore') path = r.draft.xml;
+      else {
+        await r.draft.clear();
+        if (activation) return false;
+      }
+    }
+    try {
+      await r.start(path, base);
+      if (path) {
+        await images.hydrate(r);
+        ui.render();
+      }
+      return true;
+    } catch (e) {
+      if (!r.base) {
+        r.session = core.createReviewSession();
+        r.model.notes = [];
+        r.extra.clear();
+      }
+      throw e;
+    }
+  }
+  function watch(path: string, changed: () => void) {
+    const watcher = v.workspace.createFileSystemWatcher(
+      new v.RelativePattern(dirname(path), basename(path)),
+    );
+    register(
+      watcher,
+      watcher.onDidChange(changed),
+      watcher.onDidCreate(changed),
+      watcher.onDidDelete(changed),
+    );
+  }
+  function connect(repository: Repository) {
+    const root = repository.rootUri.fsPath;
+    if (
+      reviews.some((r) => r.root === root) ||
+      !v.workspace.workspaceFolders?.some((f) => f.uri.fsPath === root)
+    )
+      return;
+    const r = new Review(
+      root,
+      storage,
+      () => ui.render(),
+      report,
+      (path) =>
+        v.workspace.textDocuments
+          .find((d) => d.uri.scheme === 'file' && d.uri.fsPath === join(root, path) && d.isDirty)
+          ?.getText(),
+    );
+    reviews.push(r);
+    const config = () => {
+      try {
+        r.loaded = core.loadConfigWithProvenance({ cwd: root });
+        r.schedule();
+      } catch (e) {
+        report(e);
+      }
+    };
+    watch(projectConfig(root), config);
+    watch(userConfig, config);
+    register(repository.state.onDidChange(() => r.schedule()));
+    if (r.draft.exists) void start(r, 'HEAD', undefined, true).catch(report);
+  }
+  register(
+    api.onDidOpenRepository(connect),
+    v.window.onDidChangeVisibleTextEditors(() => ui.render()),
+  );
+  api.repositories.forEach(connect);
+  function resolve(r: Review, uri: v.Uri) {
+    const path = relativePath(r, uri),
+      state = repo(r)?.state;
+    const matches = (c: Change) => relativePath(r, c.uri) === path;
+    if (state?.mergeChanges.some(matches)) return;
+    const untracked =
+      state?.untrackedChanges?.some(matches) ||
+      state?.workingTreeChanges.some((c) => matches(c) && c.status === 7);
+    const active = v.window.tabGroups.activeTabGroup.activeTab;
+    const pair = [active, ...v.window.tabGroups.all.flatMap((g) => g.tabs)]
+      .map((t) => t?.input)
+      .find(
+        (i): i is v.TabInputTextDiff =>
+          i instanceof v.TabInputTextDiff &&
+          [i.original, i.modified].some((u) => u.toString() === uri.toString()),
+      );
+    if (pair && pair.original.scheme === 'git') {
+      const left = gitRef(pair.original.query),
+        right = gitRef(pair.modified.query);
+      if (
+        !left ||
+        (!right && !['file', 'self-review-empty'].includes(pair.modified.scheme)) ||
+        !owns(r, pair.original) ||
+        !owns(r, pair.modified)
+      )
+        return;
+      const base = sourceFor(left.ref, right?.ref, !!state?.indexChanges.some(matches));
+      if (base)
+        return {
+          path,
+          base,
+          right: right?.ref,
+          old: uri.toString() === pair.original.toString(),
+          untracked: false,
+        };
+    }
+    if (uri.scheme === 'file' && r.base && (r.file(path) || untracked))
+      return { path, base: r.base, old: false, untracked, right: undefined };
+  }
+  controller.commentingRangeProvider = {
+    async provideCommentingRanges(doc, token) {
+      if (!['git', 'file'].includes(doc.uri.scheme)) return;
+      const r = find(doc.uri);
+      if (!r) return;
+      const s = resolve(r, doc.uri);
+      if (!s) return;
+      if (s.untracked)
+        return { ranges: [new v.Range(0, 0, doc.lineCount - 1, 0)], enableFileComments: true };
+      const files =
+        r.base === s.base && s.right === undefined
+          ? r.files
+          : (await load(r.root, s.base, new Set(), undefined, s.right)).files;
+      if (token.isCancellationRequested) return;
+      const f = files.find((f) => f.oldPath === s.path || f.newPath === s.path);
+      if (!f) return;
+      const ranges = f.hunks.flatMap((h) => {
+        const start = s.old ? h.oldStart : h.newStart,
+          count = s.old ? h.oldLines : h.newLines;
+        return count && start
+          ? [doc.validateRange(new v.Range(start - 1, 0, start + count - 2, 0))]
+          : [];
+      });
+      return { ranges, enableFileComments: true };
+    },
+  };
+  const category = async (r: Review) =>
+    (
+      await v.window.showQuickPick(
+        r.loaded.config.categories.map((c) => ({ label: c.name, description: c.description })),
+        { title: 'Comment category' },
+      )
+    )?.label;
+  async function submit({ thread, text }: v.CommentReply) {
+    const existing = thread.comments[0] as Display | undefined;
+    const r = existing?.review ?? find(thread.uri);
+    if (!r || r.busy) throw new v.CancellationError();
+    const data = images.extract(text, r, thread);
+    if (existing) {
+      (existing.note.replies ??= []).push({ ...data, id: randomUUID() });
+      images.pending.delete(thread);
+      r.changed();
+      return;
+    }
+    const s = resolve(r, thread.uri);
+    if (!s) throw Error('Open a supported Git diff to comment.');
+    const cat = await category(r);
+    if (!cat) throw new v.CancellationError();
+    const base = await widen(r.root, r.base, s.base, s.right);
+    if (!r.base && !(await start(r, base))) throw new v.CancellationError();
+    if (s.untracked) r.extra.add(s.path);
+    const combined = await widen(r.root, r.base, s.base, s.right);
+    if (combined !== r.base || s.untracked || !r.file(s.path)) await r.reload(combined);
+    const f = r.file(s.path);
+    if (!f && s.right !== '')
+      throw Error('This file is outside the review. Check your ignore rules and limits.');
+    const range = thread.range;
+    const lineRange = range
+      ? {
+          side: s.old ? ('old' as const) : ('new' as const),
+          start: range.start.line + 1,
+          end: range.end.line + 1,
+        }
+      : null;
+    const lines = linesOf((await v.workspace.openTextDocument(thread.uri)).getText());
+    const anchor = lineRange ? capture(lines, lineRange) : undefined;
+    const target = f && lineRange ? await r.content(f, lineRange.side) : undefined;
+    const note = r.model.add(data.body, cat, f ? pathOf(f) : s.path, lineRange, anchor);
+    note.attachments = data.attachments;
+    note.stale = !f;
+    if (target && lineRange) {
+      lineRange.start = mapLine(lines, target, lineRange.start);
+      verify(note, target);
+    }
+    if (thread.uri.scheme === 'git') ui.origins.set(note, { uri: thread.uri, range: thread.range });
+    images.pending.delete(thread);
+    thread.dispose();
+    r.changed();
+  }
+  function command<T extends unknown[]>(name: string, run: (...args: T) => unknown) {
+    register(
+      v.commands.registerCommand('selfReview.' + name, async (...args: T) => {
+        try {
+          return await run(...args);
+        } catch (e) {
+          report(e);
+        }
+      }),
+    );
+  }
+  // VS Code clears a comment input after any successful form action. Cancel the
+  // action when keeping the text, including after choosing an attachment.
+  for (const action of ['submit', 'attach']) {
+    register(
+      v.commands.registerCommand('selfReview.' + action, async (reply: v.CommentReply) => {
+        try {
+          if (action === 'submit') return await submit(reply);
+          await images.pick(reply);
+        } catch (e) {
+          if (!(e instanceof v.CancellationError)) report(e);
+        }
+        throw new v.CancellationError();
+      }),
+    );
+  }
+  command(
+    'start',
+    async (arg?: {
+      rootUri?: v.Uri;
+      resourceUri?: v.Uri;
+      sourceControl?: { rootUri?: v.Uri };
+      id?: string;
+      resourceGroup?: { id: string };
+    }) => {
+      const r = await choose(arg?.rootUri ?? arg?.resourceUri ?? arg?.sourceControl?.rootUri);
+      if (
+        r &&
+        (await start(r, (arg?.id ?? arg?.resourceGroup?.id) === 'workingTree' ? 'index' : 'HEAD'))
+      )
+        await v.commands.executeCommand('selfReview.files.focus');
+    },
+  );
+  command('resume', async () => {
+    const r = await choose();
+    if (!r) return;
+    if (r.base) throw Error('Finish or discard the current review first.');
+    const path = await pickXml();
+    if (path && (await start(r, 'HEAD', path.fsPath)))
+      await v.commands.executeCommand('selfReview.files.focus');
+  });
+  command('open', (r: Review, t: Parameters<UI['open']>[1]) => ui.open(r, t));
+  command('addReviewComment', async () => {
+    const editor = v.window.activeTextEditor,
+      r = await choose(undefined, true);
+    if (!r || r.busy) return;
+    const sel = editor?.selection;
+    const value =
+      editor && sel && !sel.isEmpty && owns(r, editor.document.uri)
+        ? relativePath(r, editor.document.uri) +
+          ':' +
+          (sel.start.line + 1) +
+          '-' +
+          (sel.end.line + 1) +
+          '\n' +
+          fence(editor.document.getText(sel)) +
+          '\n'
+        : '';
+    const body = await v.window.showInputBox({
+      title: 'Review comment',
+      value,
+      valueSelection: [value.length, value.length],
+    });
+    if (!body?.trim()) return;
+    const cat = await category(r);
+    if (cat) await ui.open(r, r.model.add(body, cat));
+  });
+  command('edit', ({ item }: Display) => {
+    ui.editing.add(item);
+    ui.render();
+  });
+  command('cancelEdit', ({ item }: Display) => {
+    ui.editing.delete(item);
+    ui.render();
+  });
+  command('saveEdit', ({ review, item, body }: Display) => {
+    if (review.busy) return;
+    const edited = images.extract(typeof body === 'string' ? body : body.value, review);
+    item.body = edited.body;
+    if (edited.attachments.length)
+      item.attachments = [...(item.attachments ?? []), ...edited.attachments];
+    ui.editing.delete(item);
+    review.changed();
+  });
+  command('delete', async ({ review: r, item, note }: Display) => {
+    if (
+      !(await v.window.showWarningMessage(
+        item === note ? 'Delete this comment and its replies?' : 'Delete this reply?',
+        { modal: true },
+        'Delete',
+      )) ||
+      r.busy
+    )
+      return;
+    if (item === note) r.model.notes = r.model.notes.filter((n) => n !== note);
+    else note.replies = note.replies?.filter((x) => x !== item);
+    r.changed();
+  });
+  command('apply', async ({ review: r, note: n }: Display) => {
+    if (!n.suggestion || n.stale || r.busy || n.lineRange?.side !== 'new') return;
+    if (r.dirty(n.filePath) !== undefined)
+      throw Error('Save ' + n.filePath + ' before applying this suggestion.');
+    const result = await core.applySuggestionForSessionAsync(r.session, {
+      filePath: n.filePath,
+      lineRange: n.lineRange,
+      suggestion: n.suggestion,
+    });
+    n.outcome = result.status === 'applied' ? 'Applied' : result.detail;
+    r.changed();
+    r.schedule();
+  });
+  command('discard', async () => {
+    const r = await choose(undefined, true);
+    if (
+      r &&
+      !r.busy &&
+      (await v.window.showWarningMessage(
+        'Discard review for ' + basename(r.root) + '?',
+        { modal: true },
+        'Discard',
+      ))
+    )
+      await r.end();
+  });
+  command('finish', async () => {
+    const r = await choose(undefined, true);
+    if (!r || r.busy) return;
+    r.busy = true;
+    try {
+      const dirty = () =>
+        v.workspace.textDocuments.filter(
+          (d) => d.isDirty && d.uri.scheme === 'file' && r.file(relativePath(r, d.uri)),
+        );
+      if (dirty().length) {
+        if (
+          !(await v.window.showWarningMessage(
+            'Save reviewed files before finishing?',
+            { modal: true },
+            'Save and Finish',
+          ))
+        )
+          return;
+        for (const d of dirty()) if (!(await d.save())) throw Error('Could not save ' + d.fileName);
+      }
+      await r.reload();
+      const stale = r.model.notes.filter((n) => n.stale);
+      if (
+        stale.length &&
+        !(await v.window.showWarningMessage(
+          'Convert stale comments to file or review comments?',
+          { modal: true, detail: stale.map((n) => n.filePath + ' · ' + n.body.slice(0, 80)).join('\n') },
+          'Convert and Finish',
+        ))
+      )
+        return;
+      if (dirty().length) throw Error('Files changed during Finish. Save them and try again.');
+      const path = await r.publish();
+      void v.window.showInformationMessage('Review saved to ' + path);
+    } finally {
+      r.busy = false;
+    }
+  });
+  command('openWorkingFile', async (uri?: v.Uri) => {
+    const ref = gitRef((uri ?? v.window.activeTextEditor?.document.uri)?.query ?? '');
+    if (ref && find(v.Uri.file(ref.path))) await v.window.showTextDocument(v.Uri.file(ref.path));
+  });
+  command('openUserConfig', () => openConfig(userConfig));
+  command('openProjectConfig', async () => {
+    const r = await choose();
+    if (r) await openConfig(projectConfig(r.root));
+  });
+  command('config', async () => {
+    const option = await v.window.showQuickPick(['Project', 'User'], {
+      title: 'Open self-review configuration',
+    });
+    if (option) await v.commands.executeCommand('selfReview.open' + option + 'Config');
+  });
+  command('openGuide', async (uri?: v.Uri) => {
+    const r = await choose(uri);
+    if (r) await guide(r.root, uri);
+  });
+  register(
+    v.workspace.onDidSaveTextDocument((d) => {
+      const r = find(d.uri);
+      if (r?.file(relativePath(r, d.uri))) r.schedule();
+    }),
+    v.workspace.onDidChangeTextDocument(({ document, contentChanges }) => {
+      const r = find(document.uri);
+      if (!r?.base || document.uri.scheme !== 'file' || !contentChanges.length) return;
+      const notes = r.model.notes.filter(
+        (n) => n.filePath === relativePath(r, document.uri) && n.lineRange?.side === 'new',
+      );
+      for (const n of notes)
+        for (const c of contentChanges)
+          shift(n.lineRange!, c.range.start.line + 1, c.range.end.line + 1, linesOf(c.text).length - 1);
+      if (notes.length) r.changed();
+    }),
+    v.workspace.onDidChangeConfiguration((e) => {
+      if (
+        e.affectsConfiguration('diffEditor.renderSideBySide') &&
+        !v.workspace.getConfiguration('diffEditor').get('renderSideBySide') &&
+        !context.globalState.get('inlineNotice')
+      ) {
+        void context.globalState.update('inlineNotice', true);
+        void v.window.showInformationMessage(
+          'Switch to a side-by-side diff to comment on deleted lines.',
+        );
+      }
+    }),
+  );
+  return { reviews, ui, submit, controller, images };
+}
+export async function deactivate() {
+  await Promise.all(reviews.map((r) => r.deactivate()));
+}

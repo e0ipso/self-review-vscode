@@ -1,0 +1,90 @@
+name: Test and package
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the tested VSIX to both extension stores
+        type: boolean
+        default: false
+permissions:
+  contents: read
+defaults:
+  run:
+    working-directory: extension
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        vscode: ['1.97.2', stable]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: extension
+      - uses: actions/checkout@v4
+        with:
+          repository: e0ipso/self-review
+          ref: ${{ vars.SELF_REVIEW_REF || 'main' }}
+          path: self-review
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+      - run: sudo apt-get update && sudo apt-get install -y xvfb icewm libxml2-utils
+      - name: Build linked self-review packages
+        working-directory: self-review
+        run: |
+          npm ci --ignore-scripts
+          npm run build -w @self-review/types -w @self-review/config -w @self-review/core
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run package
+      - run: unzip -q '*.vsix' -d "$RUNNER_TEMP/package"
+      - run: xvfb-run -a -s '-screen 0 1500x900x24' sh -c 'icewm >/dev/null 2>&1 & npm run integration'
+        env:
+          VSCODE_VERSION: ${{ matrix.vscode }}
+          EXTENSION_PATH: ${{ runner.temp }}/package/extension
+      - if: matrix.vscode == 'stable'
+        uses: actions/upload-artifact@v4
+        with:
+          name: self-review-vsix
+          path: 'extension/*.vsix'
+
+  publish:
+    needs: test
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: extension
+      - uses: actions/checkout@v4
+        with:
+          repository: e0ipso/self-review
+          ref: ${{ vars.SELF_REVIEW_REF || 'main' }}
+          path: self-review
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: self-review-vsix
+          path: extension
+      - name: Publish to VS Code Marketplace
+        run: npx vsce publish --packagePath *.vsix
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+      - name: Publish to Open VSX
+        run: npx ovsx publish *.vsix
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}

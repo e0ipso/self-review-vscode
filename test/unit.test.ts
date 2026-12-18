@@ -1,0 +1,203 @@
+import { it, expect, afterEach } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import * as core from '@self-review/core';
+import { capture, exportNote, mapLine, Note, shift, verify } from '../src/model';
+import { gitRef, sourceFor, widen, load } from '../src/source';
+import { Review } from '../src/review';
+
+const dirs: string[] = [];
+function temp() {
+  const dir = mkdtempSync(join(tmpdir(), 'review-'));
+  dirs.push(dir);
+  return dir;
+}
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+function fixture() {
+  const root = temp(),
+    storage = temp();
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], {
+      cwd: root,
+      encoding: 'utf8',
+    }).trim();
+  const write = (text: string, file = 'price.ts') => writeFileSync(join(root, file), text);
+  git('init', '-q');
+  write('one\ntwo\n');
+  git('add', '.');
+  git('commit', '-qm', 'Initial');
+  const first = git('rev-parse', 'HEAD');
+  write('one\nthree\n');
+  git('commit', '-qam', 'Update');
+  write('one\nfour\n');
+  const review = () =>
+    new Review(
+      root,
+      storage,
+      () => {},
+      (e) => {
+        throw e;
+      },
+    );
+  return { root, git, write, first, review };
+}
+it('recognizes supported native diff pairs and ignores malformed queries', () => {
+  expect(gitRef('bad')).toBeUndefined();
+  expect(gitRef('{"path":"p","ref":"--output=x"}')).toBeUndefined();
+  expect(sourceFor('~', undefined, true)).toBe('index');
+  expect(sourceFor('~', undefined, false)).toBe('HEAD');
+  expect(sourceFor('HEAD', '', true)).toBe('HEAD');
+  expect(sourceFor('deadbee', 'HEAD', false)).toBe('deadbee');
+});
+it('widens only along the current commit history', async () => {
+  const { root, git, first } = fixture();
+  expect(await widen(root, 'index', 'HEAD')).toBe('HEAD');
+  expect(await widen(root, 'HEAD', first, git('rev-parse', 'HEAD'))).toBe(first);
+  expect(await widen(root, first, 'HEAD')).toBe(first);
+  await expect(widen(root, 'HEAD', first, first)).rejects.toThrow('Cannot combine');
+  const unrelated = git('commit-tree', 'HEAD^{tree}', '-m', 'unrelated');
+  await expect(widen(root, 'HEAD', unrelated)).rejects.toThrow();
+});
+it('loads the index, ignored paths, added files and the old side through core', async () => {
+  const { root, git, write } = fixture();
+  git('add', 'price.ts');
+  write('new\n', 'feature.ts');
+  write('ignore: ["hidden.ts"]', '.self-review.yaml');
+  write('hidden', 'hidden.ts');
+  expect((await load(root, 'index', new Set())).files).toHaveLength(0);
+  const result = await load(root, 'HEAD', new Set(['feature.ts', 'hidden.ts']));
+  expect(result.files.map((f) => f.newPath)).toEqual(['price.ts', 'feature.ts']);
+  expect(result.files[1].isUntracked).toBe(true);
+});
+function anchored(): Note {
+  const lineRange = { start: 2, end: 2, side: 'new' as const };
+  return {
+    lineRange,
+    id: 'a',
+    category: 'task',
+    body: 'Change',
+    filePath: 'a',
+    suggestion: null,
+    anchor: capture(['one', 'two', 'three'], lineRange),
+  };
+}
+it('tracks edits above and inside a range, then recovers moved text', () => {
+  const n = anchored(),
+    r = n.lineRange!;
+  shift(r, 1, 1, 2);
+  expect(r.start).toBe(4);
+  shift(r, 4, 4, 1);
+  expect(r.end).toBe(5);
+  shift(r, 1, 3, 0);
+  expect(r.start).toBe(2);
+  verify(n, ['one', 'three', 'two']);
+  expect(r.start).toBe(3);
+  expect(n.stale).toBe(false);
+  expect(mapLine(['two'], ['one', 'two'], 1)).toBe(2);
+});
+it('quotes missing indexed lines and preserves the draft on conversion', () => {
+  const n = anchored();
+  verify(n, ['one', 'three']);
+  expect(n.stale).toBe(true);
+  expect(exportNote(n, true, true)).toMatchObject({ lineRange: null, filePath: 'a' });
+  expect(exportNote(n, false, true)).toMatchObject({
+    filePath: '',
+    body: 'a\n\n```\ntwo\n```\n\nChange',
+  });
+  expect(n.body).toBe('Change');
+});
+it('round trips stale flags, replies, review notes and assets through storage', async () => {
+  const { review, root, write } = fixture(),
+    r = review();
+  await r.start();
+  const n = r.model.add(
+    'Change',
+    'bug',
+    'price.ts',
+    { side: 'new', start: 2, end: 2 },
+    capture(['one', 'four'], { side: 'new', start: 2, end: 2 }),
+  );
+  n.replies = [{ id: 'reply', body: 'Agreed' }];
+  r.model.add('Summary', 'task').attachments = [
+    { fileName: 'a.png', mediaType: 'image/png', id: 'image', data: Uint8Array.from([1, 2, 3]).buffer },
+  ];
+  write('one\nthree\n');
+  await r.reload();
+  await r.flush();
+  expect(existsSync(join(root, 'review.xml'))).toBe(false);
+  const b = review();
+  await b.start(r.draft.xml);
+  expect(b.model.notes.find((n) => n.filePath)?.stale).toBe(true);
+  const output = await b.publish();
+  const parsed = core.parseReviewXml(output);
+  expect(parsed.reviewLevelComments).toHaveLength(2);
+  const image = parsed.reviewLevelComments.find((n) => n.attachments?.length)!.attachments![0];
+  expect([...readFileSync(join(root, image.fileName))]).toEqual([1, 2, 3]);
+  expect(parsed.reviewLevelComments.some((n) => n.replies?.[0].body === 'Agreed')).toBe(true);
+  expect(b.draft.exists).toBe(false);
+});
+it('applies a matching suggestion through the reviewed session', async () => {
+  const { root, review } = fixture(),
+    r = review();
+  await r.start();
+  const result = await core.applySuggestionForSessionAsync(r.session, {
+    filePath: 'price.ts',
+    lineRange: { side: 'new', start: 2, end: 2 },
+    suggestion: { originalCode: 'four', proposedCode: 'five' },
+  });
+  expect(result.status).toBe('applied');
+  expect(readFileSync(join(root, 'price.ts'), 'utf8')).toContain('five');
+  await r.end();
+});
+
+it('retains the active review and draft after a failed Finish', async () => {
+  const { root, review } = fixture();
+  const r = review();
+  await r.start();
+  r.model.add('Keep this comment', 'task');
+  await r.flush();
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(join(root, 'review.xml'));
+  await expect(r.publish()).rejects.toThrow();
+  expect(r.base).toBe('HEAD');
+  expect(r.draft.exists).toBe(true);
+  expect(r.model.notes[0].body).toBe('Keep this comment');
+  await r.end();
+  expect(r.draft.exists).toBe(false);
+});
+it('loads the staged snapshot separately from the working tree', async () => {
+  const { root, git, write, review } = fixture();
+  git('add', 'price.ts');
+  write('one\nfive\n');
+  const staged = await load(root, 'HEAD', new Set(), undefined, '');
+  expect(staged.files[0].hunks[0].lines.some((l) => l.content === 'four')).toBe(true);
+  const r = review();
+  await r.start(undefined, 'index');
+  expect((await r.content(r.files[0], 'old'))[1]).toBe('four');
+  expect((await r.content(r.files[0], 'new'))[1]).toBe('five');
+  await r.end();
+});
+it('restores an imported suggestion, severity and confidence without authoring new ones', async () => {
+  const { root, review } = fixture();
+  const a = review();
+  await a.start();
+  const n = a.model.add('Replace the number', 'bug', 'price.ts', { side: 'new', start: 2, end: 2 });
+  n.suggestion = { originalCode: 'four', proposedCode: 'five' };
+  n.severity = 'minor';
+  n.confidence = 'high';
+  const xml = await a.publish();
+  const b = review();
+  await b.start(xml);
+  expect(b.model.notes[0]).toMatchObject({
+    severity: 'minor',
+    confidence: 'high',
+    suggestion: n.suggestion,
+    stale: false,
+  });
+  expect(b.root).toBe(root);
+  await b.end();
+});

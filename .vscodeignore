@@ -1,0 +1,11 @@
+**
+!dist/extension.js
+!dist/extension.js.LEGAL.txt
+!dist/node_modules/xmllint-wasm/**
+!review.svg
+!screenshots/review.png
+!LICENSE
+!README.md
+!CHANGELOG.md
+!package.json
+!dist/THIRD_PARTY_NOTICES.txt

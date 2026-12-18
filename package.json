@@ -1,0 +1,351 @@
+{
+  "name": "self-review-vscode",
+  "version": "0.1.0",
+  "publisher": "e0ipso",
+  "displayName": "Self-review",
+  "description": "Review local Git changes and export comments for your coding agent.",
+  "engines": {
+    "vscode": "^1.97.0"
+  },
+  "main": "./dist/extension.js",
+  "repository": "https://github.com/e0ipso/self-review-vscode",
+  "dependencies": {
+    "@self-review/core": "file:../self-review/packages/core",
+    "@self-review/types": "file:../self-review/packages/types",
+    "diff": "9.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/vscode": "1.97.0",
+    "@vscode/test-electron": "^4.0.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "eslint": "^9.39.5",
+    "ovsx": "^1.5.0",
+    "prettier": "^3.10.3",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.76.0",
+    "vitest": "^5.1.2"
+  },
+  "categories": [
+    "SCM Providers",
+    "Other"
+  ],
+  "activationEvents": [
+    "workspaceContains:.git",
+    "onStartupFinished"
+  ],
+  "extensionDependencies": [
+    "vscode.git"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "selfReview.start",
+        "title": "Start Review",
+        "category": "Self-review",
+        "icon": "$(play)"
+      },
+      {
+        "command": "selfReview.resume",
+        "title": "Resume Review…",
+        "category": "Self-review",
+        "icon": "$(history)"
+      },
+      {
+        "command": "selfReview.addReviewComment",
+        "title": "Add Review Comment on Selection",
+        "category": "Self-review",
+        "icon": "$(comment-add)",
+        "enablement": "selfReview.active"
+      },
+      {
+        "command": "selfReview.finish",
+        "title": "Finish Review",
+        "category": "Self-review",
+        "icon": "$(check)",
+        "enablement": "selfReview.active"
+      },
+      {
+        "command": "selfReview.discard",
+        "title": "Discard Review",
+        "category": "Self-review",
+        "icon": "$(trash)",
+        "enablement": "selfReview.active"
+      },
+      {
+        "command": "selfReview.config",
+        "title": "Open Configuration…",
+        "category": "Self-review",
+        "icon": "$(gear)"
+      },
+      {
+        "command": "selfReview.openUserConfig",
+        "title": "Open User Configuration",
+        "category": "Self-review"
+      },
+      {
+        "command": "selfReview.openProjectConfig",
+        "title": "Open Project Configuration",
+        "category": "Self-review"
+      },
+      {
+        "command": "selfReview.openGuide",
+        "title": "Open Guide in self-review",
+        "category": "Self-review"
+      },
+      {
+        "command": "selfReview.openWorkingFile",
+        "title": "Open Working File",
+        "category": "Self-review",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "selfReview.submit",
+        "title": "Submit Comment",
+        "category": "Self-review"
+      },
+      {
+        "command": "selfReview.attach",
+        "title": "Attach Image…",
+        "category": "Self-review",
+        "icon": "$(file-media)"
+      },
+      {
+        "command": "selfReview.edit",
+        "title": "Edit Comment",
+        "category": "Self-review",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "selfReview.delete",
+        "title": "Delete Comment",
+        "category": "Self-review",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "selfReview.apply",
+        "title": "Apply Suggestion",
+        "category": "Self-review",
+        "icon": "$(check)"
+      },
+      {
+        "command": "selfReview.open",
+        "title": "Open Review Item",
+        "category": "Self-review"
+      },
+      {
+        "command": "selfReview.saveEdit",
+        "title": "Save Changes",
+        "category": "Self-review"
+      },
+      {
+        "command": "selfReview.cancelEdit",
+        "title": "Cancel",
+        "category": "Self-review"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "selfReview.start",
+          "when": "view == selfReview.files && !selfReview.active",
+          "group": "navigation@1"
+        },
+        {
+          "command": "selfReview.resume",
+          "when": "view == selfReview.files && !selfReview.active",
+          "group": "navigation@2"
+        },
+        {
+          "command": "selfReview.addReviewComment",
+          "when": "view == selfReview.files && selfReview.active",
+          "group": "navigation@1"
+        },
+        {
+          "command": "selfReview.finish",
+          "when": "view == selfReview.files && selfReview.active",
+          "group": "navigation@2"
+        },
+        {
+          "command": "selfReview.discard",
+          "when": "view == selfReview.files && selfReview.active",
+          "group": "navigation@3"
+        },
+        {
+          "command": "selfReview.config",
+          "when": "view == selfReview.files",
+          "group": "navigation@4"
+        }
+      ],
+      "scm/title": [
+        {
+          "command": "selfReview.start",
+          "when": "scmProvider == git",
+          "group": "navigation"
+        }
+      ],
+      "scm/resourceGroup/context": [
+        {
+          "command": "selfReview.start",
+          "when": "scmProvider == git && (scmResourceGroup == workingTree || scmResourceGroup == index)"
+        }
+      ],
+      "scm/resourceState/context": [
+        {
+          "command": "selfReview.start",
+          "when": "scmProvider == git && (scmResourceGroup == workingTree || scmResourceGroup == index)"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "selfReview.addReviewComment",
+          "when": "selfReview.active"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "selfReview.openGuide",
+          "when": "resourceExtname == .xml"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "selfReview.openWorkingFile",
+          "when": "isInDiffEditor && resourceScheme == git",
+          "group": "navigation"
+        }
+      ],
+      "comments/commentThread/context": [
+        {
+          "command": "selfReview.submit",
+          "when": "commentController == selfReview",
+          "group": "inline@1"
+        },
+        {
+          "command": "selfReview.attach",
+          "when": "commentController == selfReview",
+          "group": "inline@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "selfReview.submit",
+          "when": "false"
+        },
+        {
+          "command": "selfReview.attach",
+          "when": "false"
+        },
+        {
+          "command": "selfReview.edit",
+          "when": "false"
+        },
+        {
+          "command": "selfReview.delete",
+          "when": "false"
+        },
+        {
+          "command": "selfReview.apply",
+          "when": "false"
+        },
+        {
+          "command": "selfReview.open",
+          "when": "false"
+        },
+        {
+          "command": "selfReview.saveEdit",
+          "when": "false"
+        },
+        {
+          "command": "selfReview.cancelEdit",
+          "when": "false"
+        }
+      ],
+      "comments/comment/title": [
+        {
+          "command": "selfReview.edit",
+          "when": "commentController == selfReview && comment =~ /^selfReview/",
+          "group": "inline@2"
+        },
+        {
+          "command": "selfReview.delete",
+          "when": "commentController == selfReview && comment =~ /^selfReview/",
+          "group": "inline@3"
+        },
+        {
+          "command": "selfReview.apply",
+          "when": "commentController == selfReview && comment == selfReviewApply",
+          "group": "inline@1"
+        }
+      ],
+      "comments/comment/context": [
+        {
+          "command": "selfReview.saveEdit",
+          "when": "commentController == selfReview",
+          "group": "inline@0"
+        },
+        {
+          "command": "selfReview.cancelEdit",
+          "when": "commentController == selfReview",
+          "group": "inline@1"
+        }
+      ]
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "selfReview",
+          "title": "Self-review",
+          "icon": "review.svg"
+        }
+      ]
+    },
+    "views": {
+      "selfReview": [
+        {
+          "id": "selfReview.files",
+          "name": "Review"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "selfReview.files",
+        "contents": "Add a comment in a Git diff to start reviewing.\n[Start Review](command:selfReview.start)\n[Resume Review…](command:selfReview.resume)"
+      }
+    ],
+    "configuration": {
+      "title": "Self-review",
+      "properties": {
+        "selfReview.desktopPath": {
+          "type": "string",
+          "scope": "machine",
+          "default": "",
+          "markdownDescription": "Path to the desktop app for guides. Leave empty to search PATH. Edit [project settings](command:selfReview.openProjectConfig) or [user settings](command:selfReview.openUserConfig) for reviews."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node build.cjs",
+    "check": "tsc --noEmit && eslint src test && prettier --check src test",
+    "test": "vitest run test/unit.test.ts",
+    "integration": "npm run build && node test/run.cjs",
+    "vscode:prepublish": "npm run build",
+    "package": "vsce package --no-dependencies"
+  },
+  "overrides": {
+    "@vscode/vsce": {
+      "minimatch": "11.0.18"
+    }
+  }
+}

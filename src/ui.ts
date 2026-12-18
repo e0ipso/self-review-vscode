@@ -1,0 +1,227 @@
+import * as v from 'vscode';
+import { join, basename } from 'node:path';
+import type { DiffFile, Reply } from '@self-review/types';
+import { fence, Note, pathOf } from './model';
+import type { Images } from './images';
+import type { Review } from './review';
+export const uriFor = (root: string, path: string, ref?: string) => {
+  const uri = v.Uri.file(join(root, path));
+  return ref === undefined
+    ? uri
+    : uri.with({ scheme: 'git', query: JSON.stringify({ path: uri.fsPath, ref }) });
+};
+export function sides(review: Review, f: DiffFile) {
+  const empty = v.Uri.from({ scheme: 'self-review-empty', path: join(review.root, pathOf(f)) });
+  return [
+    f.changeType === 'added'
+      ? empty
+      : uriFor(review.root, f.oldPath, review.base === 'index' ? '' : review.base),
+    f.changeType === 'deleted' ? empty : uriFor(review.root, f.newPath),
+  ];
+}
+function location(review: Review, n: Note) {
+  const f = review.file(n.filePath);
+  if (!f)
+    return v.Uri.from({ scheme: 'self-review-review', path: join(review.root, 'Review'), query: n.id });
+  return sides(review, f)[n.lineRange?.side === 'old' || f.changeType === 'deleted' ? 0 : 1];
+}
+export type Display = v.Comment & { review: Review; note: Note; item: Reply };
+type Node = v.TreeItem & { children?: Node[] };
+function node(label: string, icon: string, children?: Node[]): Node {
+  const item: Node = new v.TreeItem(
+    label,
+    children?.length ? v.TreeItemCollapsibleState.Expanded : v.TreeItemCollapsibleState.None,
+  );
+  item.iconPath = new v.ThemeIcon(icon);
+  item.children = children;
+  return item;
+}
+export class UI implements v.TreeDataProvider<Node> {
+  origins = new WeakMap<Note, { uri: v.Uri; range: v.Range | undefined }>();
+  editing = new WeakSet<Reply>();
+  event = new v.EventEmitter<void>();
+  onDidChangeTreeData = this.event.event;
+  threads = new Map<string, v.CommentThread>();
+  statuses = new Map<Review, v.StatusBarItem>();
+  constructor(
+    public reviews: Review[],
+    public controller: v.CommentController,
+    public images: Images,
+  ) {}
+  getTreeItem(n: Node) {
+    return n;
+  }
+  getChildren(parent?: Node) {
+    if (parent) return parent.children;
+    const active = this.reviews.filter((r) => r.base);
+    return active.flatMap((r) => {
+      const comment = (n: Note) => {
+        const item = node(n.body.split('\n')[0], n.stale ? 'warning' : 'comment');
+        item.description = [
+          n.category,
+          n.lineRange?.start && 'L' + n.lineRange.start,
+          n.stale && n.filePath,
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        item.tooltip = n.body;
+        item.command = { command: 'selfReview.open', title: 'Open', arguments: [r, n] };
+        return item;
+      };
+      const notes = r.model.notes,
+        roots = notes.filter((n) => !n.filePath),
+        stale = notes.filter((n) => n.stale);
+      const files = r.files.map((f) => {
+        const path = pathOf(f);
+        const item = node(
+          path,
+          'file',
+          notes.filter((n) => n.filePath === path && !n.stale).map(comment),
+        );
+        item.resourceUri = uriFor(r.root, path);
+        item.iconPath = v.ThemeIcon.File;
+        item.description = f.changeType;
+        item.command = { command: 'selfReview.open', title: 'Open diff', arguments: [r, f] };
+        return item;
+      });
+      const nodes = [
+        ...(roots.length ? [node('Review comments', 'comment-discussion', roots.map(comment))] : []),
+        node('Changes (' + files.length + ')', 'files', files),
+        ...(stale.length ? [node('Stale comments', 'warning', stale.map(comment))] : []),
+      ];
+      return active.length === 1 ? nodes : [node(basename(r.root), 'repo', nodes)];
+    });
+  }
+  display(review: Review, n: Note, item: Reply): Display {
+    const root = n === item;
+    const body = new v.MarkdownString();
+    // Escape inline images from untrusted input. Only storage URLs are supplied below.
+    body.appendMarkdown(item.body.replace(/!\[/g, '\\!['));
+    for (const a of item.attachments ?? []) {
+      const url = this.images.urls.get(a.id);
+      if (url) body.appendMarkdown('\n\n![Image](' + url + ')');
+    }
+    if (root && n.suggestion) {
+      const diff = (s: string, p: string) =>
+        s
+          .split('\n')
+          .map((l) => p + l)
+          .join('\n');
+      body.appendMarkdown(
+        '\n\n' +
+          fence(
+            diff(n.suggestion.originalCode, '-') + '\n' + diff(n.suggestion.proposedCode, '+'),
+            'diff',
+          ),
+      );
+      if (n.outcome) body.appendText('\n\n' + n.outcome);
+    }
+    return {
+      review,
+      note: n,
+      item,
+      body: this.editing.has(item) ? item.body : body,
+      mode: this.editing.has(item) ? v.CommentMode.Editing : v.CommentMode.Preview,
+      author: { name: item.author || 'You' },
+      label: root ? [n.category, n.severity, n.confidence].filter(Boolean).join(' · ') : undefined,
+      contextValue:
+        root &&
+        !n.stale &&
+        n.suggestion &&
+        n.lineRange?.side === 'new' &&
+        review.session.reviewedPaths.has(n.filePath)
+          ? 'selfReviewApply'
+          : 'selfReview',
+    };
+  }
+  render() {
+    const alive = new Set<string>();
+    for (const r of this.reviews) {
+      let status = this.statuses.get(r);
+      if (!r.base) {
+        status?.hide();
+        continue;
+      }
+      if (!status) {
+        status = v.window.createStatusBarItem(v.StatusBarAlignment.Left, 50);
+        this.statuses.set(r, status);
+        status.command = 'selfReview.files.focus';
+      }
+      status.text = '$(git-compare) ' + r.label + '  $(comment) ' + r.model.notes.length;
+      status.tooltip = r.root;
+      status.show();
+      for (const n of r.model.notes) {
+        const origin = this.origins.get(n);
+        const visible =
+          origin &&
+          v.window.visibleTextEditors.find((e) => e.document.uri.toString() === origin.uri.toString());
+        const canonical = location(r, n);
+        const original =
+          visible &&
+          !n.stale &&
+          !v.window.visibleTextEditors.some((e) => e.document.uri.toString() === canonical.toString());
+        const uri = original ? origin.uri : canonical,
+          key = uri.toString() + '#' + n.id;
+        alive.add(key);
+        const range = original
+          ? origin.range
+          : n.lineRange && r.file(n.filePath)
+            ? new v.Range(n.lineRange.start - 1, 0, n.lineRange.end - 1, 0)
+            : undefined;
+        let thread = this.threads.get(key);
+        if (!thread) {
+          // 1.97 accepts file threads at runtime, but declares the factory range as required.
+          thread = this.controller.createCommentThread(uri, range!, []);
+          this.threads.set(key, thread);
+          thread.collapsibleState = v.CommentThreadCollapsibleState.Expanded;
+        }
+        thread.range = range;
+        thread.label = n.stale ? 'Stale' : undefined;
+        const previous = thread.comments as Display[];
+        thread.comments = [n, ...(n.replies ?? [])].map((item) => {
+          const old = previous.find((c) => c.item === item);
+          const display = this.display(r, n, item);
+          return old ? Object.assign(old, display) : display;
+        });
+      }
+    }
+    for (const [key, t] of this.threads)
+      if (!alive.has(key)) {
+        t.dispose();
+        this.threads.delete(key);
+      }
+    this.event.fire();
+    void v.commands.executeCommand(
+      'setContext',
+      'selfReview.active',
+      this.reviews.some((r) => r.base),
+    );
+  }
+  async open(r: Review, target: Note | DiffFile) {
+    const n = 'body' in target ? target : undefined;
+    const file = 'body' in target ? r.file(target.filePath) : target;
+    if (file) {
+      const [left, right] = sides(r, file);
+      await v.commands.executeCommand(
+        'vscode.diff',
+        left,
+        right,
+        basename(pathOf(file)) + ' (' + r.label + ')',
+        { preview: true, renderSideBySide: true },
+      );
+    } else if (n) await v.window.showTextDocument(location(r, n));
+    if (n) {
+      const uri = location(r, n),
+        thread = this.threads.get(uri.toString() + '#' + n.id);
+      if (thread) thread.collapsibleState = v.CommentThreadCollapsibleState.Expanded;
+      const editor = v.window.visibleTextEditors.find(
+        (e) => e.document.uri.toString() === uri.toString(),
+      );
+      if (thread?.range) editor?.revealRange(thread.range, v.TextEditorRevealType.InCenter);
+    }
+  }
+  dispose() {
+    this.event.dispose();
+    for (const s of this.statuses.values()) s.dispose();
+  }
+}
