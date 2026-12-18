@@ -8,6 +8,9 @@ on:
         description: Publish the tested VSIX to both extension stores
         type: boolean
         default: false
+env:
+  # Pin core and types together until self-review#229 ships.
+  SELF_REVIEW_REF: ${{ vars.SELF_REVIEW_REF || 'c3a144957a6e3561466b42b48165569026572808' }}
 permissions:
   contents: read
 defaults:
@@ -26,7 +29,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: e0ipso/self-review
-          ref: ${{ vars.SELF_REVIEW_REF || 'main' }}
+          ref: ${{ env.SELF_REVIEW_REF }}
           path: self-review
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -67,7 +70,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: e0ipso/self-review
-          ref: ${{ vars.SELF_REVIEW_REF || 'main' }}
+          ref: ${{ env.SELF_REVIEW_REF }}
           path: self-review
           persist-credentials: false
       - uses: actions/setup-node@v4

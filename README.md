@@ -42,7 +42,7 @@ Use the sidebar gear to open `.self-review.yaml` or `~/.config/self-review/confi
 
 ## Development
 
-Use Node 24 and Git. Until [#229](https://github.com/e0ipso/self-review/issues/229) ships, npm links core and types from a sibling checkout at `../self-review`. Use a revision with review-level XML support. For a fresh checkout, run the following from this extension directory.
+Use Node 24 and Git. Until [#229](https://github.com/e0ipso/self-review/issues/229) ships, npm links core and types from a sibling checkout at `../self-review`. Use the self-review revision pinned in [the workflow](.github/workflows/test.yml) for review-level XML support. For a fresh checkout, run the following from this extension directory.
 
 ```sh
 (cd ../self-review && npm ci --ignore-scripts && npm run build -w @self-review/types -w @self-review/config -w @self-review/core)
@@ -53,4 +53,4 @@ After changing upstream sources, rebuild the affected packages and the extension
 
 Run `npm run package`, then use **Extensions: Install from VSIX**. The VSIX bundles the extension and the XML validation worker. The installed extension is self-contained.
 
-CI checks out the two repositories side by side. Set the repository variable `SELF_REVIEW_REF` to a pushed branch or commit containing #229 until it reaches main. The default is main. After the npm release, pin both dependencies to the released versions, remove the sibling checkout steps, and update the license and worker resolution in `build.cjs`. Verify the publisher ID before using the manual Publish option with `VSCE_PAT` and `OVSX_PAT` in the release environment.
+CI checks out the two repositories side by side. The repository variable `SELF_REVIEW_REF` can override the pinned revision with another branch or commit containing #229. After the npm release, pin both dependencies to the released versions, remove the sibling checkout steps, and update the license and worker resolution in `build.cjs`. Verify the publisher ID before using the manual Publish option with `VSCE_PAT` and `OVSX_PAT` in the release environment.
