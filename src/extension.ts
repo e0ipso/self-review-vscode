@@ -154,7 +154,9 @@ export async function activate(context: v.ExtensionContext) {
   }
   register(
     api.onDidOpenRepository(connect),
-    v.window.onDidChangeVisibleTextEditors(() => ui.render()),
+    v.window.tabGroups.onDidChangeTabs(() => ui.syncActiveTab()),
+    v.window.tabGroups.onDidChangeTabGroups(() => ui.syncActiveTab()),
+    v.window.onDidChangeVisibleTextEditors(() => ui.render(true)),
   );
   api.repositories.forEach(connect);
   function resolve(r: Review, uri: v.Uri) {

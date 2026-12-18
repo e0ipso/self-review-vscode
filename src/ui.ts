@@ -134,7 +134,32 @@ export class UI implements v.TreeDataProvider<Node> {
           : 'selfReview',
     };
   }
-  render() {
+  // VS Code shares a thread between the working side of a diff and its source editor.
+  private sourceTab?: v.Tab;
+  private diffStates = new WeakMap<v.CommentThread, v.CommentThreadCollapsibleState>();
+  syncActiveTab() {
+    const tab = v.window.tabGroups.activeTabGroup.activeTab;
+    const input = tab?.input;
+    const source = input instanceof v.TabInputText && input.uri.scheme === 'file';
+    const uri = source ? input.uri : input instanceof v.TabInputTextDiff ? input.modified : undefined;
+    const entering = source && this.sourceTab !== tab;
+    this.sourceTab = source ? tab : undefined;
+    if (!uri) return;
+    for (const thread of this.threads.values()) {
+      if (thread.uri.toString() !== uri.toString()) continue;
+      const saved = this.diffStates.get(thread);
+      if (source) {
+        if (!entering && saved !== undefined) continue;
+        this.diffStates.set(thread, saved ?? thread.collapsibleState);
+        if (thread.collapsibleState !== v.CommentThreadCollapsibleState.Collapsed)
+          thread.collapsibleState = v.CommentThreadCollapsibleState.Collapsed;
+      } else if (saved !== undefined) {
+        this.diffStates.delete(thread);
+        if (thread.collapsibleState !== saved) thread.collapsibleState = saved;
+      }
+    }
+  }
+  render(visibilityOnly = false) {
     const alive = new Set<string>();
     for (const r of this.reviews) {
       let status = this.statuses.get(r);
@@ -169,6 +194,9 @@ export class UI implements v.TreeDataProvider<Node> {
             ? new v.Range(n.lineRange.start - 1, 0, n.lineRange.end - 1, 0)
             : undefined;
         let thread = this.threads.get(key);
+        // Visibility can move a thread between revisions. Avoid resending unchanged comments
+        // while VS Code is still creating their native reply editors.
+        if (thread && visibilityOnly) continue;
         if (!thread) {
           // 1.97 accepts file threads at runtime, but declares the factory range as required.
           thread = this.controller.createCommentThread(uri, range!, []);
@@ -190,6 +218,7 @@ export class UI implements v.TreeDataProvider<Node> {
         t.dispose();
         this.threads.delete(key);
       }
+    this.syncActiveTab();
     this.event.fire();
     void v.commands.executeCommand(
       'setContext',

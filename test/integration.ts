@@ -98,6 +98,19 @@ export async function run() {
     }
   };
   shot('review');
+  await v.window.showTextDocument(doc);
+  await delay(400);
+  assert.equal(thread.collapsibleState, v.CommentThreadCollapsibleState.Collapsed);
+  shot('source');
+  thread.collapsibleState = v.CommentThreadCollapsibleState.Expanded;
+  api.ui.render();
+  assert.equal(thread.collapsibleState, v.CommentThreadCollapsibleState.Expanded);
+  thread.collapsibleState = v.CommentThreadCollapsibleState.Collapsed;
+  await api.ui.open(r, r.files[0]);
+  await delay(500);
+  assert.equal(thread.collapsibleState, v.CommentThreadCollapsibleState.Expanded);
+  shot('back');
+  await v.commands.executeCommand('workbench.action.focusActiveEditorGroup');
   await submitAt(2, 'Round to cents before returning the total.', true);
   assert.equal(r.model.notes.length, 3);
 

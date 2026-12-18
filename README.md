@@ -11,7 +11,7 @@ Review local Git changes where you edit code. Leave categorized feedback on eith
 Run `/self-review-critique HEAD` in your coding agent. In the Self-review sidebar, choose **Resume Review** and open `review.xml`. The companion `review.guide.xml` is a walkthrough for the desktop app.
 
 1. Select a finding and compare it with the current code. Delete obsolete threads using the trash icon.
-2. On the working side of the diff, use **Go to Definition** on a function call. From the definition, choose **Find All References** to inspect callers outside the diff.
+2. On the working side of the diff, use **Go to Definition** on a function call. In the source editor, review threads start collapsed. Click the gutter icon to read a thread. From the definition, choose **Find All References** to inspect callers outside the diff.
 3. Return to the finding in Self-review. Reply with the constraints or test cases the AI missed.
 4. Choose **Finish Review** to export the remaining findings and replies. You can leave suggestions for the agent to implement or apply them directly in VS Code.
 
