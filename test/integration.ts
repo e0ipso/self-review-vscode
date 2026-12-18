@@ -63,6 +63,26 @@ export async function run() {
   const note = r.model.notes[0];
   const thread = [...api.ui.threads.values()][0];
   assert.equal(thread.range?.start.line, 1);
+  const key = thread.uri.toString() + '#' + note.id;
+  const expansions: v.CommentThreadCollapsibleState[] = [];
+  api.ui.threads.set(
+    key,
+    new Proxy(thread, {
+      set(target, property, value) {
+        if (property === 'collapsibleState') expansions.push(value);
+        return Reflect.set(target, property, value);
+      },
+    }),
+  );
+  try {
+    await api.ui.open(r, note);
+    assert.deepEqual(expansions, [], 'Opening an expanded thread must not trigger another expansion');
+    thread.collapsibleState = v.CommentThreadCollapsibleState.Collapsed;
+    await api.ui.open(r, note);
+    assert.deepEqual(expansions, [v.CommentThreadCollapsibleState.Expanded]);
+  } finally {
+    api.ui.threads.set(key, thread);
+  }
   await api.submit({ thread, text: 'Yes, the lower bound is inclusive.' });
   assert.equal(note.replies?.length, 1);
   r.model.add('Add coverage for the discount threshold.', 'task');

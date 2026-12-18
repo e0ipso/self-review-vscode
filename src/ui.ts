@@ -213,7 +213,9 @@ export class UI implements v.TreeDataProvider<Node> {
     if (n) {
       const uri = location(r, n),
         thread = this.threads.get(uri.toString() + '#' + n.id);
-      if (thread) thread.collapsibleState = v.CommentThreadCollapsibleState.Expanded;
+      // Re-expanding during VS Code’s reply editor initialization can create a second Reply button.
+      if (thread && thread.collapsibleState !== v.CommentThreadCollapsibleState.Expanded)
+        thread.collapsibleState = v.CommentThreadCollapsibleState.Expanded;
       const editor = v.window.visibleTextEditors.find(
         (e) => e.document.uri.toString() === uri.toString(),
       );
