@@ -10,13 +10,13 @@ Leave comments in the diff, reply to AI findings, and apply suggested fixes. Whe
 
 ## See it in two minutes
 
-[![Play the 2-minute walkthrough](screenshots/walkthrough.png)](self-review-demo.mp4?raw=true)
+[![Play the 2-minute walkthrough](screenshots/walkthrough.png)](https://cdn.jsdelivr.net/gh/e0ipso/self-review-vscode@main/self-review-demo.mp4)
 
-Watch a reviewer start a review from Source Control, check an AI finding against its callers, and apply a suggested fix. [Download the walkthrough (MP4, 2:22)](self-review-demo.mp4?raw=true)
+Watch a reviewer start a review from Source Control, check an AI finding against its callers, and apply a suggested fix. [Open the walkthrough video (MP4, 2:22)](https://cdn.jsdelivr.net/gh/e0ipso/self-review-vscode@main/self-review-demo.mp4)
 
 ## Get started
 
-Self-review is a 0.1.0 preview. It is not on the Marketplace yet, so you build it from source. You need Node 24, Git, and a checkout of [self-review](https://github.com/e0ipso/self-review) beside this one. Follow [Development](#development) to build the VSIX, then run **Extensions: Install from VSIX** in VS Code 1.97 or later. Open a trusted local Git repository with the built-in Git extension enabled.
+Self-review is a 0.1.0 preview. It is not on the Marketplace yet, so you build it from source. You need Node 26, Git, and a checkout of [self-review](https://github.com/e0ipso/self-review) beside this one. Follow [Development](#development) to build the VSIX, then run **Extensions: Install from VSIX** in VS Code 1.97 or later. Open a trusted local Git repository with the built-in Git extension enabled.
 
 1. Open a changed file in **Source Control**.
 2. Click the comment icon beside a changed line. Select several lines to comment on a range.
@@ -68,7 +68,7 @@ Click the gear in the sidebar to open `.self-review.yaml` or `~/.config/self-rev
 
 ## Development
 
-Use Node 24 and Git. Until [#229](https://github.com/e0ipso/self-review/issues/229) ships, npm links core and types from a sibling checkout at `../self-review`. Use the self-review revision pinned in [the workflow](.github/workflows/test.yml) for review-level XML support. For a fresh checkout, run the following from this extension directory.
+Use Node 26 and Git. Until [#229](https://github.com/e0ipso/self-review/issues/229) ships, npm links core and types from a sibling checkout at `../self-review`. Use the self-review revision pinned in [the workflow](.github/workflows/test.yml) for review-level XML support. For a fresh checkout, run the following from this extension directory.
 
 ```sh
 (cd ../self-review && npm ci --ignore-scripts && npm run build -w @self-review/types -w @self-review/config -w @self-review/core)
