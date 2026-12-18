@@ -2,6 +2,7 @@
   "name": "self-review-vscode",
   "version": "0.1.0",
   "publisher": "e0ipso",
+  "license": "MIT",
   "displayName": "Self-review",
   "description": "Review local Git changes and export comments for your coding agent.",
   "engines": {
