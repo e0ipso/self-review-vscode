@@ -4,7 +4,7 @@ Review local Git changes where you edit code. Leave categorized feedback on eith
 
 ![Reviewing a change and replying in a native VS Code diff](screenshots/review.png)
 
-[Watch the walkthrough](self-review-demo.mp4) to see a reviewer check AI feedback, trace callers, and hand back a curated review.
+[Watch the walkthrough](self-review-demo.mp4) to start a review from a Git diff, check AI feedback, and apply a suggested fix.
 
 ## Check an AI review
 
