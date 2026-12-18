@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.1](https://github.com/e0ipso/self-review-vscode/compare/v0.2.0...v0.2.1) (2026-12-18)
+
+### Bug Fixes
+
+* release with semantic-release and publish with trusted publishing ([17fff6a](https://github.com/e0ipso/self-review-vscode/commit/17fff6a4ec9d25da2a264e146dc2a8f1d5022820))
+
 ## 0.1.0 — Preview
 
 - Review local changes using native VS Code diffs, threads, and a review sidebar.
