@@ -29,7 +29,7 @@ the diff. Output is the same validated v3 `review.xml` that the self-review skil
    [#229](https://github.com/e0ipso/self-review/issues/229)). Core models them as comments with
    `filePath === REVIEW_LEVEL_FILE_PATH` (`''`), exported from `@self-review/core`. Pin the
    extension to the first core version that ships them.
-2. **New repository** for the extension (name to choose). Node 24, TypeScript, esbuild bundle.
+2. **New repository** for the extension (name to choose). Node 26, TypeScript, esbuild bundle.
 3. **Publisher accounts** on the VS Code Marketplace and Open VSX (Cursor, VSCodium use Open VSX).
 4. `engines.vscode: "^1.97.0"` (see §13.1).
 

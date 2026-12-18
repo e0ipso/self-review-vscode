@@ -3,11 +3,6 @@ on:
   push:
   pull_request:
   workflow_dispatch:
-    inputs:
-      publish:
-        description: Publish the tested VSIX to both extension stores
-        type: boolean
-        default: false
 env:
   # Pin core and types together until self-review#229 ships.
   SELF_REVIEW_REF: ${{ vars.SELF_REVIEW_REF || 'c3a144957a6e3561466b42b48165569026572808' }}
@@ -34,7 +29,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 26
           cache: npm
           cache-dependency-path: extension/package-lock.json
       - run: sudo apt-get update && sudo apt-get install -y xvfb icewm libxml2-utils
@@ -58,36 +53,84 @@ jobs:
           name: self-review-vsix
           path: 'extension/*.vsix'
 
-  publish:
+  # Versioning. semantic-release bumps the version, updates CHANGELOG.md,
+  # packages the VSIX, pushes the release commit and tag, and attaches the VSIX
+  # to a GitHub release. It publishes to no extension registry, so this job
+  # holds no registry credential and no OIDC token.
+  release:
     needs: test
-    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    environment: release
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    permissions:
+      contents: write # push the release commit and tag, create the GitHub release
+      issues: write # comment on released issues
+      pull-requests: write # comment on released pull requests
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: extension
-      - uses: actions/checkout@v4
+          fetch-depth: 0
+          # semantic-release pushes with the GITHUB_TOKEN given to its own step.
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: e0ipso/self-review
           ref: ${{ env.SELF_REVIEW_REF }}
           path: self-review
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version: 26
           cache: npm
           cache-dependency-path: extension/package-lock.json
-      - run: npm ci
-      - uses: actions/download-artifact@v4
+      - name: Build linked self-review packages
+        working-directory: self-review
+        run: |
+          npm ci --ignore-scripts
+          npm run build -w @self-review/types -w @self-review/config -w @self-review/core
+      - run: npm ci --ignore-scripts
+      - name: Release
+        run: npx semantic-release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # semantic-release tags the release commit locally before it pushes.
+      # No tag on HEAD means this push made no release.
+      - name: Report the release tag
+        id: tag
+        run: echo "tag=$(git tag --points-at HEAD --list 'v*')" >> "$GITHUB_OUTPUT"
+
+  # Publication. Trusted publishing (OIDC) to both registries, so there is no
+  # registry secret. This job checks out nothing and runs no repository code:
+  # it publishes the VSIX that the release job attached to the GitHub release.
+  # Both registries match the OIDC token against this workflow file and the
+  # release environment.
+  publish:
+    needs: release
+    if: needs.release.outputs.tag != ''
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read # download the release asset
+      id-token: write # exchange the OIDC token for short-lived publish credentials
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          name: self-review-vsix
-          path: extension
+          node-version: 26
+      - name: Download the release VSIX
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.vsix'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+      # Versions match package-lock.json. --skip-duplicate lets a failed run be re-run.
       - name: Publish to VS Code Marketplace
-        run: npx vsce publish --packagePath *.vsix
-        env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: npx --yes @vscode/vsce@4.1.1 publish --oidc --skip-duplicate --packagePath ./*.vsix
       - name: Publish to Open VSX
-        run: npx ovsx publish *.vsix
-        env:
-          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: npx --yes ovsx@1.5.0 publish --trusted-publishing --skip-duplicate --packagePath ./*.vsix
