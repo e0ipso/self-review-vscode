@@ -4,7 +4,16 @@ Review local Git changes where you edit code. Leave categorized feedback on eith
 
 ![Reviewing a change and replying in a native VS Code diff](screenshots/review.png)
 
-[Watch the 2-minute walkthrough](self-review-demo.mp4) for a complete review, including draft recovery and applying a suggestion.
+[Watch the walkthrough](self-review-demo.mp4) to see a reviewer check AI feedback, trace callers, and hand back a curated review.
+
+## Check an AI review
+
+Run `/self-review-critique HEAD` in your coding agent. In the Self-review sidebar, choose **Resume Review** and open `review.xml`. The companion `review.guide.xml` is a walkthrough for the desktop app.
+
+1. Select a finding and compare it with the current code. Delete obsolete threads using the trash icon.
+2. On the working side of the diff, use **Go to Definition** on a function call. From the definition, choose **Find All References** to inspect callers outside the diff.
+3. Return to the finding in Self-review. Reply with the constraints or test cases the AI missed.
+4. Choose **Finish Review** to export the remaining findings and replies. You can leave suggestions for the agent to implement or apply them directly in VS Code.
 
 ## Start a review
 
