@@ -1,0 +1,54 @@
+{
+  "skills": {
+    "st-code-review": {
+      "commit": "44e8108bf22da94217f7729cafd4ac17e5d1c5d2",
+      "computedHash": "4a6ee4267c9570f048916835e7b8644779e6aa0df1341c35b74ac12fba210864",
+      "skillPath": "skills/st-code-review/SKILL.md",
+      "source": "e0ipso/strikethroo",
+      "sourceType": "github"
+    },
+    "st-create-plan": {
+      "commit": "44e8108bf22da94217f7729cafd4ac17e5d1c5d2",
+      "computedHash": "ccd63495d067f52a13c14acbb3bee5e02cb910cef281e117e65719a95d182ed0",
+      "skillPath": "skills/st-create-plan/SKILL.md",
+      "source": "e0ipso/strikethroo",
+      "sourceType": "github"
+    },
+    "st-execute-blueprint": {
+      "commit": "44e8108bf22da94217f7729cafd4ac17e5d1c5d2",
+      "computedHash": "4446aa8734b1b6ce42af947d2a6dea34c784e97b8cb3a7fa36b8a5f459d59ec7",
+      "skillPath": "skills/st-execute-blueprint/SKILL.md",
+      "source": "e0ipso/strikethroo",
+      "sourceType": "github"
+    },
+    "st-execute-task": {
+      "commit": "44e8108bf22da94217f7729cafd4ac17e5d1c5d2",
+      "computedHash": "29a414af05326d4f41fffb6796357c2bd91d2e053e0b111f8b2cc00b7ebd77de",
+      "skillPath": "skills/st-execute-task/SKILL.md",
+      "source": "e0ipso/strikethroo",
+      "sourceType": "github"
+    },
+    "st-full-workflow": {
+      "commit": "44e8108bf22da94217f7729cafd4ac17e5d1c5d2",
+      "computedHash": "1247ab53f61adda055d2d9f47c79f21e1672a588b3e459d12ec33cd4a01215a2",
+      "skillPath": "skills/st-full-workflow/SKILL.md",
+      "source": "e0ipso/strikethroo",
+      "sourceType": "github"
+    },
+    "st-generate-tasks": {
+      "commit": "44e8108bf22da94217f7729cafd4ac17e5d1c5d2",
+      "computedHash": "4dcd88b59036a00a243c08f4ba0238ae72cc7f0516abd478f1fc6cc75bc6b2c7",
+      "skillPath": "skills/st-generate-tasks/SKILL.md",
+      "source": "e0ipso/strikethroo",
+      "sourceType": "github"
+    },
+    "st-refine-plan": {
+      "commit": "44e8108bf22da94217f7729cafd4ac17e5d1c5d2",
+      "computedHash": "aec4dc527f596ac031b013f44c71933109dc119c960ba5e396300208841e62e8",
+      "skillPath": "skills/st-refine-plan/SKILL.md",
+      "source": "e0ipso/strikethroo",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
