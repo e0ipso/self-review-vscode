@@ -1,44 +1,70 @@
 # Self-review for VS Code
 
-Review local Git changes where you edit code. Leave categorized feedback on either side of a diff, reply to comments, and finish with a validated v3 `review.xml` for your coding agent.
+**Review your coding agent's local Git changes like a pull request, right in VS Code.**
 
-![Reviewing a change and replying in a native VS Code diff](screenshots/review.png)
+Leave comments in the diff, reply to AI findings, and apply suggested fixes. When you finish, Self-review exports one validated `review.xml` that you hand back to your agent.
 
-[Watch the walkthrough](self-review-demo.mp4) to start a review from a Git diff, check AI feedback, and apply a suggested fix.
+[Build and install the preview](#get-started) · [Watch the walkthrough](#see-it-in-two-minutes)
 
-## Check an AI review
+![An AI finding with a suggested fix and the reviewer's reply, inside a native VS Code diff](screenshots/review.png)
 
-Run `/self-review-critique HEAD` in your coding agent. In the Self-review sidebar, choose **Resume Review** and open `review.xml`. The companion `review.guide.xml` is a walkthrough for the desktop app.
+## See it in two minutes
 
-1. Select a finding and compare it with the current code. Delete obsolete threads using the trash icon.
-2. On the working side of the diff, use **Go to Definition** on a function call. In the source editor, review threads start collapsed. Click the gutter icon to read a thread. From the definition, choose **Find All References** to inspect callers outside the diff.
-3. Return to the finding in Self-review. Reply with the constraints or test cases the AI missed.
-4. Choose **Finish Review** to export the remaining findings and replies. You can leave suggestions for the agent to implement or apply them directly in VS Code.
+[![Play the 2-minute walkthrough](screenshots/walkthrough.png)](self-review-demo.mp4?raw=true)
 
-## Start a review
+Watch a reviewer start a review from Source Control, check an AI finding against its callers, and apply a suggested fix. [Download the walkthrough (MP4, 2:22)](self-review-demo.mp4?raw=true)
 
-1. Open a trusted local Git repository in VS Code 1.97 or later with the built-in Git extension enabled.
-2. Open a file in **Source Control**, then use the comment icon beside a changed line. Select multiple lines for a range. Choose **Submit Comment** and pick a category. The first submitted comment starts the review.
-3. Click the review in the status bar to see files and discussions. You can also run **Self-review: Start Review** or **Self-review: Resume Review** from the Command Palette.
+## Get started
 
-Use the editor's file comment action for feedback on a whole file. For a general note, use the comment button in the Self-review sidebar. A selection in the editor prefills the note with its location and code. Use **Attach Image** or paste a PNG, JPEG, GIF, or WebP into a comment. Images are stored locally and exported beside the XML in `.self-review-assets/`.
+Self-review is a 0.1.0 preview. It is not on the Marketplace yet, so you build it from source. You need Node 24, Git, and a checkout of [self-review](https://github.com/e0ipso/self-review) beside this one. Follow [Development](#development) to build the VSIX, then run **Extensions: Install from VSIX** in VS Code 1.97 or later. Open a trusted local Git repository with the built-in Git extension enabled.
 
-Switch the diff to side-by-side mode to comment on deleted lines. If VS Code switches to inline mode in a narrow window, widen the editor or turn off **Diff Editor › Use Inline View When Space Is Limited**. Open an untracked file during an active review to include it by commenting. A staged change is ultimately compared against the working tree. Incompatible historical comparisons are refused.
+1. Open a changed file in **Source Control**.
+2. Click the comment icon beside a changed line. Select several lines to comment on a range.
+3. Write your comment, choose **Submit Comment**, and pick a category. Submitting your first comment starts the review.
+4. Click the review in the status bar to see all files and discussions.
+5. Choose **Finish Review** to write `review.xml`.
 
-## Edit, resume, and finish
+You can also run **Self-review: Start Review** or **Self-review: Resume Review** from the Command Palette.
 
-- Keep editing the working file. Self-review follows anchored lines and groups missing ones under **Stale comments**. At Finish, you can convert these into file or review notes with the original code quoted.
-- Submitted comments are autosaved in workspace storage. Reopen the workspace to restore a draft. **Discard Review** removes it after confirmation.
-- Resume a local review XML to see suggestions. **Apply Suggestion** requires a saved file and an exact match. The extension cannot author new suggestions.
-- **Finish Review** prompts to save dirty reviewed files, refreshes the diff, and writes the configured output, normally `review.xml`. Publication errors leave the review open.
+## Why review in your editor
 
-The extension uses the native diff editor, Comments panel, and sidebar. It does not send reviews anywhere, run an AI model, or fetch remote pull requests. Merge conflicts are outside the review workflow.
+- **Read beyond the diff.** From the working side of the diff, use **Go to Definition**, then **Find All References** in the source editor to inspect callers. Then return to the comment you were writing.
+- **Give feedback your agent can act on.** Categorize a thread (question, bug, security, style, task, or nit) and anchor it to a line, a file, or the whole review. Replies stay with their thread. Your agent gets a validated XML file instead of a paragraph pasted into a chat.
+- **Check an AI review.** Delete the findings that are wrong, reply to the rest, and apply a working-side suggestion when the saved code still matches.
+- **Keep editing while you review.** Comments follow their lines as you change the file. If a line disappears, its comment moves to **Stale comments** instead of vanishing.
+- **Stay local.** Self-review saves drafts in VS Code's workspace storage and exports feedback to a local file. It needs no account and runs no AI model.
+
+![Writing a comment on a changed line and choosing its category: question, bug, security, style, task, or nit](screenshots/category.png)
+
+Choose a category when you submit a comment. Paste a screenshot or use **Attach Image** to include one.
+
+## How it fits your workflow
+
+1. Your coding agent changes code in a local Git repository.
+2. Review the changes yourself, or get an AI review first. Run `/self-review-critique HEAD` in your agent, choose **Resume Review**, and open the generated `review.xml`.
+3. Click **Finish Review**. Self-review writes `review.xml`, with any images in `.self-review-assets/`.
+4. Ask your agent to run `/self-review-apply review.xml`, or hand it the file.
+
+The `/self-review-*` commands are agent skills from the [self-review](https://github.com/e0ipso/self-review) project. [Install the skills](https://github.com/e0ipso/self-review/blob/main/docs/user-guide.md#install) to use them with your agent.
+
+## Tips
+
+- **Whole files and the whole review.** Use the editor's file comment action for a file. Use the comment button in the sidebar for a general note. If you select code first, the note quotes it with its location.
+- **Deleted lines.** Switch the diff to side-by-side mode to comment on them. If VS Code goes inline in a narrow window, widen the editor or turn off **Diff Editor › Use Inline View When Space Is Limited**.
+- **New files.** Open an untracked file during a review and comment on it to include it.
+- **Staged changes.** Self-review compares a staged change against the working tree. It refuses historical comparisons it cannot review.
+- **Suggestions.** **Apply Suggestion** needs a saved file whose code matches the suggestion exactly. The extension shows and applies suggestions from a review XML but cannot write new ones.
+- **Stale comments.** At Finish, you can turn stale comments into file or review notes that quote the original code.
+- **Drafts.** Reopen the workspace to restore a review. **Discard Review** deletes it after you confirm.
+- **Finishing.** **Finish Review** asks you to save reviewed files, refreshes the diff, and writes the output file. If writing fails, the review stays open.
+
+Merge conflicts and remote pull requests are outside the review workflow.
 
 ## Configuration and guides
 
-Use the sidebar gear to open `.self-review.yaml` or `~/.config/self-review/config.yaml`. Core reads categories, ignore patterns, output location, and diff limits. VS Code controls visual settings.
+Click the gear in the sidebar to open `.self-review.yaml` or `~/.config/self-review/config.yaml`. These files set categories, ignore patterns, the output location, and diff limits. VS Code settings control how things look.
 
-**Open Guide in self-review** opens a validated guide XML in the optional desktop app. Set `selfReview.desktopPath` if the executable is outside PATH. Install it with `brew install --cask e0ipso/self-review/self-review` on macOS or `brew install e0ipso/self-review/self-review` on Linux. See the [desktop user guide](https://github.com/e0ipso/self-review/blob/main/docs/user-guide.md).
+`/self-review-guide` writes a `review.guide.xml` walkthrough that orders the files into reading groups. **Open Guide in self-review** opens it in the self-review desktop app. Set `selfReview.desktopPath` if the executable is not on your PATH. Install the app with `brew install --cask e0ipso/self-review/self-review` on macOS or `brew install e0ipso/self-review/self-review` on Linux. See the [desktop user guide](https://github.com/e0ipso/self-review/blob/main/docs/user-guide.md).
 
 ## Development
 
@@ -53,4 +79,8 @@ After changing upstream sources, rebuild the affected packages and the extension
 
 Run `npm run package`, then use **Extensions: Install from VSIX**. The VSIX bundles the extension and the XML validation worker. The installed extension is self-contained.
 
-CI checks out the two repositories side by side. The repository variable `SELF_REVIEW_REF` can override the pinned revision with another branch or commit containing #229. After the npm release, pin both dependencies to the released versions, remove the sibling checkout steps, and update the license and worker resolution in `build.cjs`. Verify the publisher ID before using the manual Publish option with `VSCE_PAT` and `OVSX_PAT` in the release environment.
+CI checks out the two repositories side by side. The repository variable `SELF_REVIEW_REF` can override the pinned revision with another branch or commit containing #229. After the npm release, pin both dependencies to the released versions, remove the sibling checkout steps, and update the license and worker resolution in `build.cjs`. Verify the publisher ID before the first release.
+
+### Releases
+
+[semantic-release](https://semantic-release.gitbook.io/) publishes from `main` after the test job passes; see [`.releaserc.json`](.releaserc.json). It reads [Conventional Commits](https://www.conventionalcommits.org/) since the last tag: `fix:` makes a patch release, `feat:` a minor release, and `BREAKING CHANGE:` a major release. Other commits do not make a release. A release updates `package.json` and `CHANGELOG.md` in a `chore(release)` commit and tags it. Then it publishes the VSIX to the VS Code Marketplace (`VSCE_PAT`) and Open VSX (`OVSX_PAT`), and attaches it to a GitHub release. Set both secrets in the `release` environment. To preview the next version without publishing, run `npx semantic-release --dry-run --no-ci --plugins @semantic-release/commit-analyzer,@semantic-release/release-notes-generator`.
