@@ -11,7 +11,7 @@ export async function openConfig(path: string) {
   try {
     await writeFile(
       path,
-      `# Self-review settings
+      `# Self Review settings
 # output-file: ./review.xml
 # ignore:
 #   - generated/
@@ -38,7 +38,7 @@ export async function guide(root: string, uri?: v.Uri) {
   try {
     classifyGuideSource(await loadGuideDocument(path), path);
   } catch {
-    throw Error('Not a self-review guide');
+    throw Error('Not a Self Review guide');
   }
   const app = v.workspace.getConfiguration('selfReview').get<string>('desktopPath') || 'self-review';
   const child = spawn(app, [path], { detached: true, stdio: 'ignore', cwd: root });
@@ -50,7 +50,7 @@ export async function guide(root: string, uri?: v.Uri) {
         : 'brew install e0ipso/self-review/self-review';
     if (
       await v.window.showErrorMessage(
-        'Could not launch self-review (' + e.message + '). Set selfReview.desktopPath or run ' + command,
+        'Could not launch Self Review (' + e.message + '). Set selfReview.desktopPath or run ' + command,
         'User guide',
       )
     )

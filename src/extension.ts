@@ -22,7 +22,7 @@ type Repository = {
 };
 const reviews: Review[] = [];
 const report = (e: unknown) => {
-  void v.window.showErrorMessage('Self-review: ' + (e instanceof Error ? e.message : String(e)));
+  void v.window.showErrorMessage('Self Review: ' + (e instanceof Error ? e.message : String(e)));
 };
 const relativePath = (r: Review, uri: v.Uri) =>
   relative(r.root, gitRef(uri.query)?.path ?? uri.fsPath)
@@ -40,7 +40,7 @@ export async function activate(context: v.ExtensionContext) {
     repositories: Repository[];
     onDidOpenRepository: v.Event<Repository>;
   };
-  const controller = v.comments.createCommentController('selfReview', 'Self-review');
+  const controller = v.comments.createCommentController('selfReview', 'Self Review');
   const images = new Images(join(storage, 'attachments'));
   const ui = new UI(reviews, controller, images);
   const register = (...items: v.Disposable[]) => context.subscriptions.push(...items);
@@ -460,7 +460,7 @@ export async function activate(context: v.ExtensionContext) {
   });
   command('config', async () => {
     const option = await v.window.showQuickPick(['Project', 'User'], {
-      title: 'Open self-review configuration',
+      title: 'Open Self Review configuration',
     });
     if (option) await v.commands.executeCommand('selfReview.open' + option + 'Config');
   });

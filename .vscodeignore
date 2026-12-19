@@ -3,6 +3,7 @@
 !dist/extension.js.LEGAL.txt
 !dist/node_modules/xmllint-wasm/**
 !review.svg
+!assets/icon.png
 !screenshots/review.png
 !LICENSE
 !README.md

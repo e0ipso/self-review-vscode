@@ -163,5 +163,5 @@ export async function run() {
   const schema = join(r.root, 'schema.xsd');
   writeFileSync(schema, readFileSync(join(__dirname, '../test/self-review-v3.xsd')));
   execFileSync('xmllint', ['--noout', '--schema', schema, output]);
-  console.log('Self-review integration passed', v.version);
+  console.log('Self Review integration passed', v.version);
 }

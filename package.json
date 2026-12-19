@@ -2,9 +2,18 @@
   "name": "self-review-vscode",
   "version": "0.2.1",
   "publisher": "e0ipso",
+  "author": "Can Picasoft",
   "license": "MIT",
-  "displayName": "Self-review",
-  "description": "Review local Git changes and export comments for your coding agent.",
+  "displayName": "Self Review",
+  "description": "Review local Git diffs, leave inline comments, apply suggested fixes, and export feedback for your coding agent.",
+  "icon": "assets/icon.png",
+  "keywords": [
+    "code review",
+    "git",
+    "diff",
+    "inline comments",
+    "AI coding agents"
+  ],
   "engines": {
     "vscode": "^1.97.0"
   },
@@ -12,6 +21,10 @@
     "dependencies": false
   },
   "main": "./dist/extension.js",
+  "homepage": "https://github.com/e0ipso/self-review-vscode#readme",
+  "bugs": {
+    "url": "https://github.com/e0ipso/self-review-vscode/issues"
+  },
   "repository": "https://github.com/e0ipso/self-review-vscode",
   "dependencies": {
     "@self-review/core": "file:../self-review/packages/core",
@@ -60,106 +73,106 @@
       {
         "command": "selfReview.start",
         "title": "Start Review",
-        "category": "Self-review",
+        "category": "Self Review",
         "icon": "$(play)"
       },
       {
         "command": "selfReview.resume",
         "title": "Resume Review…",
-        "category": "Self-review",
+        "category": "Self Review",
         "icon": "$(history)"
       },
       {
         "command": "selfReview.addReviewComment",
         "title": "Add Review Comment on Selection",
-        "category": "Self-review",
+        "category": "Self Review",
         "icon": "$(comment-add)",
         "enablement": "selfReview.active"
       },
       {
         "command": "selfReview.finish",
         "title": "Finish Review",
-        "category": "Self-review",
+        "category": "Self Review",
         "icon": "$(check)",
         "enablement": "selfReview.active"
       },
       {
         "command": "selfReview.discard",
         "title": "Discard Review",
-        "category": "Self-review",
+        "category": "Self Review",
         "icon": "$(trash)",
         "enablement": "selfReview.active"
       },
       {
         "command": "selfReview.config",
         "title": "Open Configuration…",
-        "category": "Self-review",
+        "category": "Self Review",
         "icon": "$(gear)"
       },
       {
         "command": "selfReview.openUserConfig",
         "title": "Open User Configuration",
-        "category": "Self-review"
+        "category": "Self Review"
       },
       {
         "command": "selfReview.openProjectConfig",
         "title": "Open Project Configuration",
-        "category": "Self-review"
+        "category": "Self Review"
       },
       {
         "command": "selfReview.openGuide",
-        "title": "Open Guide in self-review",
-        "category": "Self-review"
+        "title": "Open Guide in Self Review",
+        "category": "Self Review"
       },
       {
         "command": "selfReview.openWorkingFile",
         "title": "Open Working File",
-        "category": "Self-review",
+        "category": "Self Review",
         "icon": "$(go-to-file)"
       },
       {
         "command": "selfReview.submit",
         "title": "Submit Comment",
-        "category": "Self-review"
+        "category": "Self Review"
       },
       {
         "command": "selfReview.attach",
         "title": "Attach Image…",
-        "category": "Self-review",
+        "category": "Self Review",
         "icon": "$(file-media)"
       },
       {
         "command": "selfReview.edit",
         "title": "Edit Comment",
-        "category": "Self-review",
+        "category": "Self Review",
         "icon": "$(edit)"
       },
       {
         "command": "selfReview.delete",
         "title": "Delete Comment",
-        "category": "Self-review",
+        "category": "Self Review",
         "icon": "$(trash)"
       },
       {
         "command": "selfReview.apply",
         "title": "Apply Suggestion",
-        "category": "Self-review",
+        "category": "Self Review",
         "icon": "$(check)"
       },
       {
         "command": "selfReview.open",
         "title": "Open Review Item",
-        "category": "Self-review"
+        "category": "Self Review"
       },
       {
         "command": "selfReview.saveEdit",
         "title": "Save Changes",
-        "category": "Self-review"
+        "category": "Self Review"
       },
       {
         "command": "selfReview.cancelEdit",
         "title": "Cancel",
-        "category": "Self-review"
+        "category": "Self Review"
       }
     ],
     "menus": {
@@ -313,7 +326,7 @@
       "activitybar": [
         {
           "id": "selfReview",
-          "title": "Self-review",
+          "title": "Self Review",
           "icon": "review.svg"
         }
       ]
@@ -333,7 +346,7 @@
       }
     ],
     "configuration": {
-      "title": "Self-review",
+      "title": "Self Review",
       "properties": {
         "selfReview.desktopPath": {
           "type": "string",

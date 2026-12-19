@@ -1,8 +1,8 @@
-# Self-review for VS Code
+# Self Review for VS Code
 
 **Review your coding agent's local Git changes like a pull request, right in VS Code.**
 
-Leave comments in the diff, reply to AI findings, and apply suggested fixes. When you finish, Self-review exports one validated `review.xml` that you hand back to your agent.
+Leave comments in the diff, reply to AI findings, and apply suggested fixes. When you finish, Self Review exports one validated `review.xml` that you hand back to your agent.
 
 [Build and install the preview](#get-started) · [Watch the walkthrough](#see-it-in-two-minutes)
 
@@ -16,7 +16,7 @@ Watch a reviewer start a review from Source Control, check an AI finding against
 
 ## Get started
 
-Self-review is a 0.1.0 preview. It is not on the Marketplace yet, so you build it from source. You need Node 26, Git, and a checkout of [self-review](https://github.com/e0ipso/self-review) beside this one. Follow [Development](#development) to build the VSIX, then run **Extensions: Install from VSIX** in VS Code 1.97 or later. Open a trusted local Git repository with the built-in Git extension enabled.
+Self Review is a 0.1.0 preview. It is not on the Marketplace yet, so you build it from source. You need Node 26, Git, and a checkout of [self-review](https://github.com/e0ipso/self-review) beside this one. Follow [Development](#development) to build the VSIX, then run **Extensions: Install from VSIX** in VS Code 1.97 or later. Open a trusted local Git repository with the built-in Git extension enabled.
 
 1. Open a changed file in **Source Control**.
 2. Click the comment icon beside a changed line. Select several lines to comment on a range.
@@ -24,7 +24,7 @@ Self-review is a 0.1.0 preview. It is not on the Marketplace yet, so you build i
 4. Click the review in the status bar to see all files and discussions.
 5. Choose **Finish Review** to write `review.xml`.
 
-You can also run **Self-review: Start Review** or **Self-review: Resume Review** from the Command Palette.
+You can also run **Self Review: Start Review** or **Self Review: Resume Review** from the Command Palette.
 
 ## Why review in your editor
 
@@ -32,7 +32,7 @@ You can also run **Self-review: Start Review** or **Self-review: Resume Review**
 - **Give feedback your agent can act on.** Categorize a thread (question, bug, security, style, task, or nit) and anchor it to a line, a file, or the whole review. Replies stay with their thread. Your agent gets a validated XML file instead of a paragraph pasted into a chat.
 - **Check an AI review.** Delete the findings that are wrong, reply to the rest, and apply a working-side suggestion when the saved code still matches.
 - **Keep editing while you review.** Comments follow their lines as you change the file. If a line disappears, its comment moves to **Stale comments** instead of vanishing.
-- **Stay local.** Self-review saves drafts in VS Code's workspace storage and exports feedback to a local file. It needs no account and runs no AI model.
+- **Stay local.** Self Review saves drafts in VS Code's workspace storage and exports feedback to a local file. It needs no account and runs no AI model.
 
 ![Writing a comment on a changed line and choosing its category: question, bug, security, style, task, or nit](screenshots/category.png)
 
@@ -42,7 +42,7 @@ Choose a category when you submit a comment. Paste a screenshot or use **Attach 
 
 1. Your coding agent changes code in a local Git repository.
 2. Review the changes yourself, or get an AI review first. Run `/self-review-critique HEAD` in your agent, choose **Resume Review**, and open the generated `review.xml`.
-3. Click **Finish Review**. Self-review writes `review.xml`, with any images in `.self-review-assets/`.
+3. Click **Finish Review**. Self Review writes `review.xml`, with any images in `.self-review-assets/`.
 4. Ask your agent to run `/self-review-apply review.xml`, or hand it the file.
 
 The `/self-review-*` commands are agent skills from the [self-review](https://github.com/e0ipso/self-review) project. [Install the skills](https://github.com/e0ipso/self-review/blob/main/docs/user-guide.md#install) to use them with your agent.
@@ -52,7 +52,7 @@ The `/self-review-*` commands are agent skills from the [self-review](https://gi
 - **Whole files and the whole review.** Use the editor's file comment action for a file. Use the comment button in the sidebar for a general note. If you select code first, the note quotes it with its location.
 - **Deleted lines.** Switch the diff to side-by-side mode to comment on them. If VS Code goes inline in a narrow window, widen the editor or turn off **Diff Editor › Use Inline View When Space Is Limited**.
 - **New files.** Open an untracked file during a review and comment on it to include it.
-- **Staged changes.** Self-review compares a staged change against the working tree. It refuses historical comparisons it cannot review.
+- **Staged changes.** Self Review compares a staged change against the working tree. It refuses historical comparisons it cannot review.
 - **Suggestions.** **Apply Suggestion** needs a saved file whose code matches the suggestion exactly. The extension shows and applies suggestions from a review XML but cannot write new ones.
 - **Stale comments.** At Finish, you can turn stale comments into file or review notes that quote the original code.
 - **Drafts.** Reopen the workspace to restore a review. **Discard Review** deletes it after you confirm.
@@ -64,7 +64,7 @@ Merge conflicts and remote pull requests are outside the review workflow.
 
 Click the gear in the sidebar to open `.self-review.yaml` or `~/.config/self-review/config.yaml`. These files set categories, ignore patterns, the output location, and diff limits. VS Code settings control how things look.
 
-`/self-review-guide` writes a `review.guide.xml` walkthrough that orders the files into reading groups. **Open Guide in self-review** opens it in the self-review desktop app. Set `selfReview.desktopPath` if the executable is not on your PATH. Install the app with `brew install --cask e0ipso/self-review/self-review` on macOS or `brew install e0ipso/self-review/self-review` on Linux. See the [desktop user guide](https://github.com/e0ipso/self-review/blob/main/docs/user-guide.md).
+`/self-review-guide` writes a `review.guide.xml` walkthrough that orders the files into reading groups. **Open Guide in Self Review** opens it in the Self Review desktop app. Set `selfReview.desktopPath` if the executable is not on your PATH. Install the app with `brew install --cask e0ipso/self-review/self-review` on macOS or `brew install e0ipso/self-review/self-review` on Linux. See the [desktop user guide](https://github.com/e0ipso/self-review/blob/main/docs/user-guide.md).
 
 ## Development
 
