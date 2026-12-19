@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.0](https://github.com/e0ipso/self-review-vscode/compare/v0.2.2...v0.3.0) (2026-12-19)
+
+### Features
+
+* review Git comparisons across diff tabs ([76aab86](https://github.com/e0ipso/self-review-vscode/commit/76aab862469f61f9e033c9ca1297312293c93658))
+
 ## [0.2.2](https://github.com/e0ipso/self-review-vscode/compare/v0.2.1...v0.2.2) (2026-12-19)
 
 ### Bug Fixes
