@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.0](https://github.com/e0ipso/self-review-vscode/compare/v0.3.0...v0.4.0) (2026-12-19)
+
+### Features
+
+* copy the apply prompt after finishing a review ([a0640c0](https://github.com/e0ipso/self-review-vscode/commit/a0640c034abde5e1aa09d3fae43a49784cacb2ad))
+
 ## [0.3.0](https://github.com/e0ipso/self-review-vscode/compare/v0.2.2...v0.3.0) (2026-12-19)
 
 ### Features
