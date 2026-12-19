@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.1](https://github.com/e0ipso/self-review-vscode/compare/v0.4.0...v0.4.1) (2026-12-19)
+
+### Bug Fixes
+
+* republish to Open VSX after issue 17539 was resolved ([f0288b4](https://github.com/e0ipso/self-review-vscode/commit/f0288b4c00d65979d5385942b7de654aefa04b34))
+
 ## [0.4.0](https://github.com/e0ipso/self-review-vscode/compare/v0.3.0...v0.4.0) (2026-12-19)
 
 ### Features
