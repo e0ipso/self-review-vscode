@@ -1,4 +1,4 @@
-import { it, expect, afterEach } from 'vitest';
+import { it, expect, afterEach, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -219,4 +219,21 @@ it('restores an imported suggestion, severity and confidence without authoring n
   });
   expect(b.root).toBe(root);
   await b.end();
+});
+
+it('reports a saved review even when the clipboard is unavailable', async () => {
+  const showWarningMessage = vi.fn();
+  vi.doMock('vscode', () => ({
+    window: { showWarningMessage },
+    env: { clipboard: { writeText: vi.fn().mockRejectedValue(Error('Unavailable')) } },
+  }));
+  try {
+    const { copyApplyPrompt } = await import('../src/commands');
+    await copyApplyPrompt('/tmp/review.xml', true);
+    expect(showWarningMessage).toHaveBeenCalledWith(
+      'Review saved to /tmp/review.xml. Could not copy the apply prompt to the clipboard.',
+    );
+  } finally {
+    vi.doUnmock('vscode');
+  }
 });

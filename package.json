@@ -77,6 +77,11 @@
         "icon": "$(play)"
       },
       {
+        "command": "selfReview.copyApplyPrompt",
+        "title": "Copy Apply Prompt",
+        "category": "Self Review"
+      },
+      {
         "command": "selfReview.resume",
         "title": "Resume Review…",
         "category": "Self Review",
@@ -240,6 +245,10 @@
         }
       ],
       "explorer/context": [
+        {
+          "command": "selfReview.copyApplyPrompt",
+          "when": "resourceScheme == file && resourceExtname == .xml"
+        },
         {
           "command": "selfReview.openGuide",
           "when": "resourceExtname == .xml"

@@ -119,6 +119,9 @@ Confirm signatures against the released version.
   3. Report stale comments, then convert them (§7.3).
   4. Publish through `publishReview`. On success, clear the draft and end the review. On failure,
      keep everything and show the error.
+  5. Copy a prompt naming the `self-review-apply` skill and the published path to the clipboard.
+     Notify the user of the save and copy results. Clipboard failure does not undo publication.
+- `selfReview.copyApplyPrompt` copies the same prompt for a saved review selected in Explorer or a file picker.
 - `selfReview.discard`: confirm through a modal message, clear the draft, end the review. Writes
   nothing.
 

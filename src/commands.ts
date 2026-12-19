@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
-import { classifyGuideSource, loadGuideDocument } from '@self-review/core';
+import { classifyGuideSource, loadGuideDocument, parseReviewXml } from '@self-review/core';
 export const userConfig = join(homedir(), '.config', 'self-review', 'config.yaml');
 export const projectConfig = (root: string) => join(root, '.self-review.yaml');
 export async function openConfig(path: string) {
@@ -58,4 +58,26 @@ export async function guide(root: string, uri?: v.Uri) {
         v.Uri.parse('https://github.com/e0ipso/self-review/blob/main/docs/user-guide.md'),
       );
   });
+}
+
+export async function copyApplyPrompt(path: string, published = false) {
+  const saved = published ? `Review saved to ${path}. ` : '';
+  const prompt = `/self-review-apply ${JSON.stringify(path)}`;
+  try {
+    await v.env.clipboard.writeText(prompt);
+  } catch {
+    void v.window.showWarningMessage(saved + 'Could not copy the apply prompt to the clipboard.');
+    return;
+  }
+  void v.window.showInformationMessage(
+    saved + 'Apply prompt copied. Paste it into your coding assistant.',
+  );
+}
+
+export async function copySavedReviewPrompt(uri?: v.Uri) {
+  const file = uri ?? (await pickXml());
+  if (!file) return;
+  if (file.scheme !== 'file') throw Error('Select a local review XML file.');
+  parseReviewXml(file.fsPath);
+  await copyApplyPrompt(file.fsPath);
 }

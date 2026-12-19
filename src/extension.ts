@@ -7,7 +7,15 @@ import { Images } from './images';
 import { UI, Display } from './ui';
 import { capture, fence, linesOf, mapLine, pathOf, shift, verify } from './model';
 import { gitRef, load, sourceFor, resolveSource } from './source';
-import { guide, openConfig, pickXml, projectConfig, userConfig } from './commands';
+import {
+  copyApplyPrompt,
+  copySavedReviewPrompt,
+  guide,
+  openConfig,
+  pickXml,
+  projectConfig,
+  userConfig,
+} from './commands';
 
 type Change = { uri: v.Uri; status: number };
 type Repository = {
@@ -337,6 +345,7 @@ export async function activate(context: v.ExtensionContext) {
         await v.commands.executeCommand('selfReview.files.focus');
     },
   );
+  command('copyApplyPrompt', copySavedReviewPrompt);
   command('resume', async () => {
     const r = await choose();
     if (!r) return;
@@ -481,8 +490,7 @@ export async function activate(context: v.ExtensionContext) {
       )
         return;
       if (dirty().length) throw Error('Files changed during Finish. Save them and try again.');
-      const path = await r.publish();
-      void v.window.showInformationMessage('Review saved to ' + path);
+      await copyApplyPrompt(await r.publish(), true);
     } finally {
       r.busy = false;
     }

@@ -43,7 +43,9 @@ Choose a category when you submit a comment. Paste a screenshot or use **Attach 
 1. Your coding agent changes code in a local Git repository.
 2. Review the changes yourself, or get an AI review first. Run `/self-review-critique HEAD` in your agent, choose **Resume Review**, and open the generated `review.xml`.
 3. Click **Finish Review**. Self Review writes `review.xml`, with any images in `.self-review-assets/`.
-4. Ask your agent to run `/self-review-apply review.xml`, or hand it the file.
+4. Paste the copied prompt into your coding assistant and send it. The prompt contains `/self-review-apply` and the full path to the saved review. For Codex, change the leading `/` to `$`.
+
+**Finish Review** replaces the clipboard contents after a successful save and shows a notification. To copy the prompt again, right-click the XML file in Explorer or run **Self Review: Copy Apply Prompt**.
 
 The `/self-review-*` commands are agent skills from the [self-review](https://github.com/e0ipso/self-review) project. [Install the skills](https://github.com/e0ipso/self-review/blob/main/docs/user-guide.md#install) to use them with your agent.
 
