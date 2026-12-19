@@ -86,8 +86,14 @@
         "command": "selfReview.addReviewComment",
         "title": "Add Review Comment on Selection",
         "category": "Self Review",
-        "icon": "$(comment-add)",
+        "icon": "$(comment-discussion)",
         "enablement": "selfReview.active"
+      },
+      {
+        "command": "selfReview.addLineComment",
+        "title": "Comment on Selected Lines",
+        "category": "Self Review",
+        "icon": "$(comment-discussion)"
       },
       {
         "command": "selfReview.finish",
@@ -241,6 +247,11 @@
       ],
       "editor/title": [
         {
+          "command": "selfReview.addLineComment",
+          "when": "(isInDiffEditor && (resourceScheme == git || resourceScheme == file)) || activeEditor == multiDiffEditor",
+          "group": "navigation@1"
+        },
+        {
           "command": "selfReview.openWorkingFile",
           "when": "isInDiffEditor && resourceScheme == git",
           "group": "navigation"
@@ -259,6 +270,10 @@
         }
       ],
       "commandPalette": [
+        {
+          "command": "selfReview.addLineComment",
+          "when": "activeCursorHasCommentingRange"
+        },
         {
           "command": "selfReview.submit",
           "when": "false"

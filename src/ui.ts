@@ -16,7 +16,7 @@ export function sides(review: Review, f: DiffFile) {
     f.changeType === 'added'
       ? empty
       : uriFor(review.root, f.oldPath, review.base === 'index' ? '' : review.base),
-    f.changeType === 'deleted' ? empty : uriFor(review.root, f.newPath),
+    f.changeType === 'deleted' ? empty : uriFor(review.root, f.newPath, review.right),
   ];
 }
 function location(review: Review, n: Note) {
@@ -43,11 +43,14 @@ export class UI implements v.TreeDataProvider<Node> {
   onDidChangeTreeData = this.event.event;
   threads = new Map<string, v.CommentThread>();
   statuses = new Map<Review, v.StatusBarItem>();
+  readonly tree: v.TreeView<Node>;
   constructor(
     public reviews: Review[],
     public controller: v.CommentController,
     public images: Images,
-  ) {}
+  ) {
+    this.tree = v.window.createTreeView('selfReview.files', { treeDataProvider: this });
+  }
   getTreeItem(n: Node) {
     return n;
   }
@@ -127,6 +130,7 @@ export class UI implements v.TreeDataProvider<Node> {
       contextValue:
         root &&
         !n.stale &&
+        review.right === undefined &&
         n.suggestion &&
         n.lineRange?.side === 'new' &&
         review.session.reviewedPaths.has(n.filePath)
@@ -161,6 +165,7 @@ export class UI implements v.TreeDataProvider<Node> {
   }
   render(visibilityOnly = false) {
     const alive = new Set<string>();
+    let count = 0;
     for (const r of this.reviews) {
       let status = this.statuses.get(r);
       if (!r.base) {
@@ -172,6 +177,7 @@ export class UI implements v.TreeDataProvider<Node> {
         this.statuses.set(r, status);
         status.command = 'selfReview.files.focus';
       }
+      count += r.model.notes.length;
       status.text = '$(git-compare) ' + r.label + '  $(comment) ' + r.model.notes.length;
       status.tooltip = r.root;
       status.show();
@@ -218,6 +224,11 @@ export class UI implements v.TreeDataProvider<Node> {
         t.dispose();
         this.threads.delete(key);
       }
+    if (count !== (this.tree.badge?.value ?? 0)) {
+      this.tree.badge = count
+        ? { value: count, tooltip: count === 1 ? '1 review comment' : count + ' review comments' }
+        : undefined;
+    }
     this.syncActiveTab();
     this.event.fire();
     void v.commands.executeCommand(
@@ -252,6 +263,7 @@ export class UI implements v.TreeDataProvider<Node> {
     }
   }
   dispose() {
+    this.tree.dispose();
     this.event.dispose();
     for (const s of this.statuses.values()) s.dispose();
   }

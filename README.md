@@ -18,8 +18,8 @@ Watch a reviewer start a review from Source Control, check an AI finding against
 
 Self Review is a 0.1.0 preview. It is not on the Marketplace yet, so you build it from source. You need Node 26, Git, and a checkout of [self-review](https://github.com/e0ipso/self-review) beside this one. Follow [Development](#development) to build the VSIX, then run **Extensions: Install from VSIX** in VS Code 1.97 or later. Open a trusted local Git repository with the built-in Git extension enabled.
 
-1. Open a changed file in **Source Control**.
-2. Click the comment icon beside a changed line. Select several lines to comment on a range.
+1. Open a Git diff in **Source Control** or compare two revisions in the Git graph. You can comment in a single-file or multi-file diff.
+2. Click a changed line or select a range, then choose **Comment on Selected Lines** (the speech bubbles in the diff toolbar). This opens a Self Review thread directly, even when other extensions offer comments. The **+** beside the line number may ask you to choose a provider.
 3. Write your comment, choose **Submit Comment**, and pick a category. Submitting your first comment starts the review.
 4. Click the review in the status bar to see all files and discussions.
 5. Choose **Finish Review** to write `review.xml`.
@@ -52,7 +52,8 @@ The `/self-review-*` commands are agent skills from the [self-review](https://gi
 - **Whole files and the whole review.** Use the editor's file comment action for a file. Use the comment button in the sidebar for a general note. If you select code first, the note quotes it with its location.
 - **Deleted lines.** Switch the diff to side-by-side mode to comment on them. If VS Code goes inline in a narrow window, widen the editor or turn off **Diff Editor › Use Inline View When Space Is Limited**.
 - **New files.** Open an untracked file during a review and comment on it to include it.
-- **Staged changes.** Self Review compares a staged change against the working tree. It refuses historical comparisons it cannot review.
+- **Staged changes.** Comments on staged changes follow the index.
+- **Commit comparisons.** The first comment selects the comparison, even if you started an empty review. Self Review saves both commit IDs so you can resume after branches move. Finish or discard a review with comments before switching comparisons. Apply is available only when reviewing the working tree.
 - **Suggestions.** **Apply Suggestion** needs a saved file whose code matches the suggestion exactly. The extension shows and applies suggestions from a review XML but cannot write new ones.
 - **Stale comments.** At Finish, you can turn stale comments into file or review notes that quote the original code.
 - **Drafts.** Reopen the workspace to restore a review. **Discard Review** deletes it after you confirm.

@@ -6,7 +6,7 @@ import { Review } from './review';
 import { Images } from './images';
 import { UI, Display } from './ui';
 import { capture, fence, linesOf, mapLine, pathOf, shift, verify } from './model';
-import { gitRef, load, sourceFor, widen } from './source';
+import { gitRef, load, sourceFor, resolveSource } from './source';
 import { guide, openConfig, pickXml, projectConfig, userConfig } from './commands';
 
 type Change = { uri: v.Uri; status: number };
@@ -48,7 +48,6 @@ export async function activate(context: v.ExtensionContext) {
     ui,
     controller,
     images.register(),
-    v.window.registerTreeDataProvider('selfReview.files', ui),
     v.workspace.registerTextDocumentContentProvider('self-review-empty', {
       provideTextDocumentContent: () => '',
     }),
@@ -78,7 +77,7 @@ export async function activate(context: v.ExtensionContext) {
       )
     )?.r;
   };
-  async function start(r: Review, base = 'HEAD', path?: string, activation = false) {
+  async function start(r: Review, base = 'HEAD', path?: string, activation = false, right?: string) {
     if (r.base) return true;
     if (r.draft.exists) {
       const action = await v.window.showWarningMessage(
@@ -95,7 +94,7 @@ export async function activate(context: v.ExtensionContext) {
       }
     }
     try {
-      await r.start(path, base);
+      await r.start(path, base, right);
       if (path) {
         await images.hydrate(r);
         ui.render();
@@ -159,7 +158,7 @@ export async function activate(context: v.ExtensionContext) {
     v.window.onDidChangeVisibleTextEditors(() => ui.render(true)),
   );
   api.repositories.forEach(connect);
-  function resolve(r: Review, uri: v.Uri) {
+  async function resolve(r: Review, uri: v.Uri) {
     const path = relativePath(r, uri),
       state = repo(r)?.state;
     const matches = (c: Change) => relativePath(r, c.uri) === path;
@@ -169,15 +168,28 @@ export async function activate(context: v.ExtensionContext) {
       state?.workingTreeChanges.some((c) => matches(c) && c.status === 7);
     const active = v.window.tabGroups.activeTabGroup.activeTab;
     const pair = [active, ...v.window.tabGroups.all.flatMap((g) => g.tabs)]
-      .map((t) => t?.input)
+      .flatMap((t) => {
+        const input = t?.input;
+        // Older VS Code typings omit multi-diff tabs. Only trust native text pairs.
+        if (input && typeof input === 'object' && 'textDiffs' in input && Array.isArray(input.textDiffs))
+          return input.textDiffs;
+        return [input];
+      })
       .find(
         (i): i is v.TabInputTextDiff =>
           i instanceof v.TabInputTextDiff &&
           [i.original, i.modified].some((u) => u.toString() === uri.toString()),
       );
+    if (pair?.original.scheme === 'self-review-empty' && r.base && r.file(path))
+      return { path, base: r.base, right: r.right, old: false, untracked: false };
     if (pair && pair.original.scheme === 'git') {
       const left = gitRef(pair.original.query),
-        right = gitRef(pair.modified.query);
+        right =
+          pair.modified.scheme === 'git'
+            ? gitRef(pair.modified.query)
+            : pair.modified.scheme === 'self-review-empty'
+              ? { ref: r.right }
+              : undefined;
       if (
         !left ||
         (!right && !['file', 'self-review-empty'].includes(pair.modified.scheme)) ||
@@ -189,41 +201,46 @@ export async function activate(context: v.ExtensionContext) {
       if (base)
         return {
           path,
-          base,
-          right: right?.ref,
+          ...(await resolveSource(r.root, base, right?.ref)),
           old: uri.toString() === pair.original.toString(),
           untracked: false,
         };
     }
-    if (uri.scheme === 'file' && r.base && (r.file(path) || untracked))
+    if (uri.scheme === 'file' && r.right === undefined && r.base && (r.file(path) || untracked))
       return { path, base: r.base, old: false, untracked, right: undefined };
   }
-  controller.commentingRangeProvider = {
-    async provideCommentingRanges(doc, token) {
-      if (!['git', 'file'].includes(doc.uri.scheme)) return;
-      const r = find(doc.uri);
-      if (!r) return;
-      const s = resolve(r, doc.uri);
-      if (!s) return;
-      if (s.untracked)
-        return { ranges: [new v.Range(0, 0, doc.lineCount - 1, 0)], enableFileComments: true };
-      const files =
-        r.base === s.base && s.right === undefined
-          ? r.files
-          : (await load(r.root, s.base, new Set(), undefined, s.right)).files;
-      if (token.isCancellationRequested) return;
-      const f = files.find((f) => f.oldPath === s.path || f.newPath === s.path);
-      if (!f) return;
-      const ranges = f.hunks.flatMap((h) => {
-        const start = s.old ? h.oldStart : h.newStart,
-          count = s.old ? h.oldLines : h.newLines;
-        return count && start
-          ? [doc.validateRange(new v.Range(start - 1, 0, start + count - 2, 0))]
-          : [];
-      });
-      return { ranges, enableFileComments: true };
-    },
-  };
+  // VS Code requests both sides of many files concurrently in a multi-diff.
+  const previews = new Map<string, ReturnType<typeof load>>();
+  function preview(r: Review, base: string, right?: string) {
+    const key = JSON.stringify([r.root, base, right]);
+    let pending = previews.get(key);
+    if (!pending) {
+      pending = load(r.root, base, new Set(), undefined, right).finally(() => previews.delete(key));
+      previews.set(key, pending);
+    }
+    return pending;
+  }
+  async function commentingRanges(doc: v.TextDocument, token?: v.CancellationToken) {
+    if (!['git', 'file'].includes(doc.uri.scheme)) return;
+    const r = find(doc.uri);
+    if (!r) return;
+    const s = await resolve(r, doc.uri);
+    if (!s) return;
+    if (s.untracked)
+      return { ranges: [new v.Range(0, 0, doc.lineCount - 1, 0)], enableFileComments: true };
+    const files =
+      r.base === s.base && s.right === r.right ? r.files : (await preview(r, s.base, s.right)).files;
+    if (token?.isCancellationRequested) return;
+    const f = files.find((f) => f.oldPath === s.path || f.newPath === s.path);
+    if (!f) return;
+    const ranges = f.hunks.flatMap((h) => {
+      const start = s.old ? h.oldStart : h.newStart,
+        count = s.old ? h.oldLines : h.newLines;
+      return count && start ? [doc.validateRange(new v.Range(start - 1, 0, start + count - 2, 0))] : [];
+    });
+    return { ranges, enableFileComments: true };
+  }
+  controller.commentingRangeProvider = { provideCommentingRanges: commentingRanges };
   const category = async (r: Review) =>
     (
       await v.window.showQuickPick(
@@ -242,18 +259,18 @@ export async function activate(context: v.ExtensionContext) {
       r.changed();
       return;
     }
-    const s = resolve(r, thread.uri);
+    const s = await resolve(r, thread.uri);
     if (!s) throw Error('Open a supported Git diff to comment.');
     const cat = await category(r);
     if (!cat) throw new v.CancellationError();
-    const base = await widen(r.root, r.base, s.base, s.right);
-    if (!r.base && !(await start(r, base))) throw new v.CancellationError();
+    if (!r.base && !(await start(r, s.base, undefined, false, s.right))) throw new v.CancellationError();
+    const different = r.base !== s.base || r.right !== s.right;
+    if (different && r.model.notes.length)
+      throw Error('Finish or discard the current review before commenting on another comparison.');
     if (s.untracked) r.extra.add(s.path);
-    const combined = await widen(r.root, r.base, s.base, s.right);
-    if (combined !== r.base || s.untracked || !r.file(s.path)) await r.reload(combined);
+    if (different || s.untracked || !r.file(s.path)) await r.reload(s);
     const f = r.file(s.path);
-    if (!f && s.right !== '')
-      throw Error('This file is outside the review. Check your ignore rules and limits.');
+    if (!f) throw Error('This file is outside the review. Check your ignore rules and limits.');
     const range = thread.range;
     const lineRange = range
       ? {
@@ -329,6 +346,22 @@ export async function activate(context: v.ExtensionContext) {
       await v.commands.executeCommand('selfReview.files.focus');
   });
   command('open', (r: Review, t: Parameters<UI['open']>[1]) => ui.open(r, t));
+  command('addLineComment', async () => {
+    const editor = v.window.activeTextEditor;
+    if (!editor) throw Error('Select a changed line in a Git diff.');
+    const { document, selection } = editor;
+    const start = selection.start.line;
+    const end = selection.end.line - Number(selection.end.character === 0 && selection.end.line > start);
+    const allowed = await commentingRanges(document);
+    if (!allowed?.ranges.some((range) => range.start.line <= start && end <= range.end.line))
+      throw Error('Select lines within a single change in a Git diff.');
+    if (editor !== v.window.activeTextEditor) return;
+    const range = new v.Range(start, 0, end, document.lineAt(end).text.length);
+    const thread = controller.createCommentThread(document.uri, range, []);
+    thread.label = 'Self Review';
+    thread.collapsibleState = v.CommentThreadCollapsibleState.Expanded;
+    return thread;
+  });
   command('addReviewComment', async () => {
     const editor = v.window.activeTextEditor,
       r = await choose(undefined, true);
@@ -386,7 +419,8 @@ export async function activate(context: v.ExtensionContext) {
     r.changed();
   });
   command('apply', async ({ review: r, note: n }: Display) => {
-    if (!n.suggestion || n.stale || r.busy || n.lineRange?.side !== 'new') return;
+    if (r.right !== undefined || !n.suggestion || n.stale || r.busy || n.lineRange?.side !== 'new')
+      return;
     if (r.dirty(n.filePath) !== undefined)
       throw Error('Save ' + n.filePath + ' before applying this suggestion.');
     const result = await core.applySuggestionForSessionAsync(r.session, {
@@ -418,7 +452,11 @@ export async function activate(context: v.ExtensionContext) {
     try {
       const dirty = () =>
         v.workspace.textDocuments.filter(
-          (d) => d.isDirty && d.uri.scheme === 'file' && r.file(relativePath(r, d.uri)),
+          (d) =>
+            r.right === undefined &&
+            d.isDirty &&
+            d.uri.scheme === 'file' &&
+            r.file(relativePath(r, d.uri)),
         );
       if (dirty().length) {
         if (
@@ -475,7 +513,8 @@ export async function activate(context: v.ExtensionContext) {
     }),
     v.workspace.onDidChangeTextDocument(({ document, contentChanges }) => {
       const r = find(document.uri);
-      if (!r?.base || document.uri.scheme !== 'file' || !contentChanges.length) return;
+      if (!r?.base || r.right !== undefined || document.uri.scheme !== 'file' || !contentChanges.length)
+        return;
       const notes = r.model.notes.filter(
         (n) => n.filePath === relativePath(r, document.uri) && n.lineRange?.side === 'new',
       );

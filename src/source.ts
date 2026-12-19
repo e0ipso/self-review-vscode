@@ -7,54 +7,49 @@ export function gitRef(query: string) {
     if (
       typeof path === 'string' &&
       typeof ref === 'string' &&
-      (['HEAD', '~', ''].includes(ref) || commit.test(ref))
+      (ref === '~' || ref === '' || revision(ref))
     )
       return { path, ref: ref as string };
   } catch {
     /* Other providers can also own git URIs. */
   }
 }
+// Resolve names before passing anything to the diff loader. Keep Git options,
+// paths and reflog expressions out of review sources.
+function revision(ref: string) {
+  return (
+    !!ref &&
+    !ref.startsWith('-') &&
+    !ref.includes('..') &&
+    !ref.includes(String.fromCharCode(0)) &&
+    !/[\s:@]/u.test(ref)
+  );
+}
 export function sourceFor(left: string, right: string | undefined, staged: boolean) {
   if (left === '~' && right === undefined) return staged ? 'index' : 'HEAD';
-  if (left === 'HEAD' && (right === '' || right === undefined)) return 'HEAD';
   if (left === '' && right === undefined) return 'index';
-  if (commit.test(left) && (!right || right === 'HEAD' || commit.test(right))) return left;
+  if (left && left !== '~' && right !== '~') return left;
 }
-export async function widen(
-  root: string,
-  current: string | undefined,
-  incoming: string,
-  right?: string,
-) {
-  const run = (args: string[]) => core.defaultGitRunner('git', args, { cwd: root });
-  const refuse = () => {
-    throw Error(
-      'Cannot combine ' +
-        (current ?? 'working tree') +
-        ' with ' +
-        incoming +
-        ' → ' +
-        (right || 'working tree'),
+
+export async function resolveSource(root: string, base: string, right?: string) {
+  async function pin(ref: string) {
+    if (!revision(ref)) throw Error('Invalid Git revision');
+    if (/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(ref)) return ref;
+    const result = await core.defaultGitRunner(
+      'git',
+      ['rev-parse', '--verify', '--end-of-options', ref + '^{commit}'],
+      { cwd: root },
     );
-  };
-  if (!['HEAD', 'index'].includes(incoming) && !commit.test(incoming)) return refuse();
-  if (
-    right &&
-    right !== 'HEAD' &&
-    (!commit.test(right) || !(await run(['rev-parse', 'HEAD'])).stdout.trim().startsWith(right))
-  )
-    return refuse();
-  if (current === incoming) return current;
-  if (!current && ['HEAD', 'index'].includes(incoming)) return incoming;
-  const a = !current || current === 'index' ? 'HEAD' : current,
-    b = incoming === 'index' ? 'HEAD' : incoming;
-  if (a === b) return a;
-  const ancestor = async (x: string, y: string) =>
-    (await run(['merge-base', '--is-ancestor', x, y])).exitCode === 0;
-  if (await ancestor(b, a)) return b;
-  if (current && (await ancestor(a, b))) return a;
-  return refuse();
+    const sha = result.stdout.trim();
+    if (result.exitCode || !commit.test(sha)) throw Error('Cannot resolve Git revision ' + ref);
+    return sha;
+  }
+  if (right === undefined && (base === 'HEAD' || base === 'index')) return { base, right };
+  if (right === '' && base === 'HEAD') return { base, right };
+  const [left, target] = await Promise.all([pin(base), right ? pin(right) : right]);
+  return { base: left, right: target };
 }
+
 export async function load(
   root: string,
   base: string,
@@ -65,10 +60,19 @@ export async function load(
   const loaded = core.loadConfigWithProvenance({ cwd: root }),
     { ignore, maxFiles, maxTotalLines } = loaded.config;
   const keep = core.createIgnoreFilter(ignore);
-  const args = right === '' ? ['--cached'] : right ? [base, right] : base === 'index' ? [] : [base];
+  const args =
+    right === ''
+      ? base === 'HEAD'
+        ? ['--cached']
+        : ['--cached', base]
+      : right
+        ? [base, right]
+        : base === 'index'
+          ? []
+          : [base];
   const result = await core.loadGitDiffWithUntracked(args, root, {
     signal,
-    includeUntracked: extra.size > 0,
+    includeUntracked: right === undefined && extra.size > 0,
     shouldKeep: (p) => extra.has(p) && keep(p),
     budgets: { maxDiffFiles: maxFiles, maxTotalLines },
   });

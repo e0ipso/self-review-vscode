@@ -50,7 +50,7 @@ the diff. Output is the same validated v3 `review.xml` that the self-review skil
 | `extension.ts` | Activation, wiring, disposal |
 | `ReviewController` | Review lifecycle (idle → active → finished/discarded), owns the session and model |
 | `CommentModel` | Comments, replies, categories, attachments, anchors, stale flags; emits change events |
-| `SourceResolver` | Maps a diff editor's URI pair to a review source; computes widening (§6) |
+| `SourceResolver` | Maps a diff editor's URI pair to a review source; pins revisions (§6) |
 | `DiffLoader` | Loads the authoritative diff through core and commits it to the session (§6.3) |
 | `AnchorTracker` | Moves anchors on document edits; marks stale anchors (§7) |
 | `ThreadRenderer` | Comment controller, commenting ranges, thread creation from the model |
@@ -128,36 +128,32 @@ Confirm signatures against the released version.
 
 Found in the VS Code source (`extensions/git/src/repository.ts`, `uri.ts`). The `git:` query is
 JSON `{ path, ref }`. Its exact shape is internal, so parse it defensively. Read the active pair
-through `window.tabGroups` → `TabInputTextDiff { original, modified }`.
+through `window.tabGroups`, including each `TabInputTextDiff` in a multi-file tab’s `textDiffs`.
 
 | Opened from | Original (left) | Modified (right) | Base of the diff |
 | --- | --- | --- | --- |
 | Changes | `git:` ref `~` | `file:` | index if the file has staged changes, else HEAD |
 | Staged Changes | `git:` ref `HEAD` | `git:` ref `""` (index) | HEAD |
-| Graph compare, View Commit, Timeline | `git:` ref `<sha>` | `git:` ref `<sha>` or `file:` | that commit |
+| Graph compare, View Commit, Timeline | `git:` ref `<sha>` | `git:` ref `<sha>` or `file:` | preserve both sides |
 | Untracked file | no diff, plain `file:` editor | | |
 | Merge conflict | no diff | | not supported |
 
 Resolve `~` with the git extension API (`repository.state.indexChanges`).
 
-### 6.2 Widening
+### 6.2 Comparison selection
 
-- A review records one diff: `git diff <base>` against the working tree. It starts at the base of
-  the first commented diff.
-- Changes and Staged diffs widen silently to `git diff HEAD`.
-- A commit or range diff whose newer side is HEAD or the working tree widens to its older commit
-  `A` (`git diff A`) when `A` is an ancestor of every base already recorded.
-- Anything else, such as a range ending at an older commit or an unrelated base, is refused with
-  an error message naming both sources. The comment is not saved; its text stays in the input.
-- Untracked files that the user opens and comments on during an active review join as `added`
-  (core `generateUntrackedDiffs`).
+- The first comment selects the comparison. An empty review can switch comparisons.
+- Preserve both commits as object IDs for revision comparisons, including unrelated histories.
+  Staged reviews use the index as their new side. Save the comparison in the XML Git arguments.
+- Once a review contains comments, require Finish or Discard before switching comparisons.
+- Only working-tree reviews include untracked files, track unsaved edits or offer Apply.
 
 ### 6.3 Authoritative diff
 
 - `DiffLoader` loads the recorded diff through core, applies the ignore filter and budgets
   (`maxFiles`, `maxTotalLines`), and calls `commitDiffData`. VS Code documents are never the
   source of the diff.
-- Reload when: the review widens, a reviewed file is saved, the index changes (git extension
+- Reload when: the comparison changes, a reviewed file is saved, the index changes (git extension
   `repository.state.onDidChange`), and before Finish. Debounce to 500 ms. Cancel a superseded
   load.
 - A file that leaves the diff keeps its comments, which turn stale (§7.3).
@@ -176,9 +172,7 @@ Resolve `~` with the git extension API (`repository.state.indexChanges`).
 
 - Each line comment stores its side (`old` or `new`), a line range, the anchored text, and 3 lines
   of context above and below.
-- New-side anchors refer to the working tree. Old-side anchors refer to the recorded base.
-- Anchors from a diff with another base are mapped once at submit time. Run a line diff between
-  that diff's text and the review's text for the same side (for example index → working tree).
+- Anchor each side against its recorded revision, index or working tree.
 
 ### 7.2 Tracking edits
 
@@ -193,8 +187,7 @@ Resolve `~` with the git extension API (`repository.state.indexChanges`).
 
 ### 7.3 Stale comments
 
-- A comment is stale when its anchored lines are gone, or exist only in the index (added, staged,
-  then deleted in the working tree).
+- A comment is stale when its anchored lines are gone from the reviewed side.
 - While active, a stale thread moves to the nearest surviving line with the label "Stale" and
   shows in the side bar's stale group.
 - At Finish, after a warning listing them:
@@ -381,7 +374,7 @@ Each step ends with tests passing and a usable extension.
 4. **Publish.** Finish and Discard through `publishReview`. Integration test: published XML
    validates against the v3 XSD.
 5. **Drafts and resume.** `DraftStore`, restore on activation, `selfReview.resume`.
-6. **Implicit start and widening.** `SourceResolver`, widening rules, untracked files.
+6. **Implicit start and comparison selection.** `SourceResolver`, revision handling, untracked files.
 7. **Editing and anchors.** `AnchorTracker`, stale handling, Finish conversion. Unit tests cover
    inserts, deletions, moves and index-only lines.
 8. **Images.** Paste provider, attach button, storage, publication of assets.
@@ -392,7 +385,7 @@ Each step ends with tests passing and a usable extension.
 
 ## 15. Testing
 
-- **Unit (Vitest):** `SourceResolver`, widening, `AnchorTracker`, stale conversion, comment model,
+- **Unit (Vitest):** `SourceResolver`, comparison selection, `AnchorTracker`, stale conversion, comment model,
   draft sidecar. Use real `git` in temporary repositories where git behaviour is the subject.
 - **Integration (`@vscode/test-electron`):** start, comment, edit, Finish, then validate the output
   against the v3 XSD from `@self-review/core`. Cover reload and restore of drafts.

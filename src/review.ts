@@ -5,7 +5,7 @@ import * as fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { capture, CommentModel, linesOf, Note, pathOf, verify } from './model';
-import { commit, load, widen } from './source';
+import { load, resolveSource } from './source';
 
 function metadata(notes: Note[]) {
   return notes.map(({ anchor, stale, outcome }) => ({ anchor, stale, outcome }));
@@ -87,6 +87,7 @@ export class Review {
   model: CommentModel;
   draft: DraftStore;
   base?: string;
+  right?: string;
   extra = new Set<string>();
   loaded: core.LoadedConfig;
   private abort?: AbortController;
@@ -107,7 +108,11 @@ export class Review {
     return this.session.diffData?.files ?? [];
   }
   get label() {
-    return (this.base === 'index' ? 'Index' : this.base?.slice(0, 10)) + ' → working tree';
+    return (
+      (this.base === 'index' ? 'Index' : this.base?.slice(0, 10)) +
+      ' → ' +
+      (this.right === undefined ? 'working tree' : this.right.slice(0, 10) || 'Index')
+    );
   }
   file(path: string) {
     return this.files.find((f) => pathOf(f) === path || f.oldPath === path);
@@ -139,23 +144,24 @@ export class Review {
       500,
     );
   }
-  async content(file: DiffFile, side: 'old' | 'new', session = this.session) {
+  async content(file: DiffFile, side: 'old' | 'new', session = this.session, right = this.right) {
     const path = side === 'old' ? file.oldPath : file.newPath;
     if (!path) return [];
-    if (side === 'new') {
+    if (side === 'new' && right === undefined) {
       const text = this.dirty(path);
       if (text !== undefined) return linesOf(text);
     }
     const result = await core.readReviewedContent(session, path, side, { signal: this.abort?.signal });
     return result.ok ? linesOf(result.content.toString()) : [];
   }
-  async reload(base = this.base) {
+  async reload(source = { base: this.base, right: this.right }) {
+    const { base, right } = source;
     if (!base) return;
     clearTimeout(this.timer);
     this.abort?.abort();
     const controller = (this.abort = new AbortController()),
       { signal } = controller;
-    const result = await load(this.root, base, this.extra, signal);
+    const result = await load(this.root, base, this.extra, signal, right);
     signal.throwIfAborted();
     if (result.diagnostics.length) {
       const reason = result.diagnostics.join('\n');
@@ -169,12 +175,13 @@ export class Review {
       const file = result.files.find((f) => pathOf(f) === n.filePath || f.oldPath === n.filePath);
       if (!file || !n.lineRange) continue;
       const key = n.lineRange.side + n.filePath;
-      if (!texts.has(key)) texts.set(key, await this.content(file, n.lineRange.side, next));
+      if (!texts.has(key)) texts.set(key, await this.content(file, n.lineRange.side, next, right));
       signal.throwIfAborted();
     }
     this.session = next;
     this.loaded = result.loaded;
     this.base = base;
+    this.right = right;
     for (const n of this.model.notes) {
       if (!n.filePath) continue;
       const file = this.file(n.filePath);
@@ -189,7 +196,7 @@ export class Review {
     }
     this.changed();
   }
-  async start(path?: string, base = 'HEAD') {
+  async start(path?: string, base = 'HEAD', right?: string) {
     if (this.base) throw Error('Finish or discard the current review first.');
     if (path) {
       const parsed = core.loadResumeDocument(this.session, path);
@@ -197,12 +204,20 @@ export class Review {
       this.model.notes = this.session.resumeComments;
       for (const n of this.model.notes) if (n.filePath) this.extra.add(n.filePath);
       const args = parsed.gitDiffArgs.trim();
-      base = args === '' ? 'index' : commit.test(args) ? args : 'HEAD';
+      const refs = args.split(/\s+/);
+      if (refs.length > 2) throw Error('Choose a review with a single Git comparison.');
+      if (refs[0] === '--cached' || refs[0] === '--staged') {
+        base = refs[1] ?? 'HEAD';
+        right = '';
+      } else {
+        base = refs[0] || 'index';
+        right = refs[1];
+      }
       if (path === this.draft.xml) base = (await this.draft.restore(this.model.notes)) ?? base;
       if (this.session.resumeImportDiagnostics.length)
         this.error(this.session.resumeImportDiagnostics.join('\n'));
     }
-    await this.reload(await widen(this.root, undefined, base));
+    await this.reload(await resolveSource(this.root, base, right));
   }
   async publish() {
     const target = core.resolveOutputTarget(null, this.loaded, this.root);
@@ -226,6 +241,7 @@ export class Review {
     this.abort?.abort();
     clearTimeout(this.timer);
     this.base = undefined;
+    this.right = undefined;
     this.model.notes = [];
     this.extra.clear();
     this.session = core.createReviewSession();

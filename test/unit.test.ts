@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import * as core from '@self-review/core';
 import { capture, exportNote, mapLine, Note, shift, verify } from '../src/model';
-import { gitRef, sourceFor, widen, load } from '../src/source';
+import { gitRef, sourceFor, resolveSource, load } from '../src/source';
 import { Review } from '../src/review';
 
 const dirs: string[] = [];
@@ -53,14 +53,29 @@ it('recognizes supported native diff pairs and ignores malformed queries', () =>
   expect(sourceFor('HEAD', '', true)).toBe('HEAD');
   expect(sourceFor('deadbee', 'HEAD', false)).toBe('deadbee');
 });
-it('widens only along the current commit history', async () => {
-  const { root, git, first } = fixture();
-  expect(await widen(root, 'index', 'HEAD')).toBe('HEAD');
-  expect(await widen(root, 'HEAD', first, git('rev-parse', 'HEAD'))).toBe(first);
-  expect(await widen(root, first, 'HEAD')).toBe(first);
-  await expect(widen(root, 'HEAD', first, first)).rejects.toThrow('Cannot combine');
-  const unrelated = git('commit-tree', 'HEAD^{tree}', '-m', 'unrelated');
-  await expect(widen(root, 'HEAD', unrelated)).rejects.toThrow();
+it('pins both revisions through draft restore, export and resume independently of HEAD', async () => {
+  const { root, git, first, review } = fixture();
+  const second = git('rev-parse', 'HEAD');
+  git('tag', 'v0.2.1', first);
+  git('branch', 'topic', second);
+  git('commit', '-qam', 'Third');
+  const r = review();
+  await r.start(undefined, 'v0.2.1', 'topic');
+  r.model.add('Check', 'task', 'price.ts', { side: 'new', start: 2, end: 2 });
+  await r.flush();
+  git('branch', '-f', 'topic', 'HEAD');
+  const draft = review();
+  await draft.start(r.draft.xml);
+  expect(draft.right).toBe(second);
+  const output = await draft.publish();
+  expect(core.parseReviewXml(output).gitDiffArgs).toBe(first + ' ' + second);
+  const resumed = review();
+  await resumed.start(output);
+  expect((await resumed.content(resumed.files[0], 'new'))[1]).toBe('three');
+  expect(resumed.model.notes[0].stale).toBe(false);
+  await resumed.end();
+  await r.end();
+  await expect(resolveSource(root, '--output=x', second)).rejects.toThrow();
 });
 it('loads the index, ignored paths, added files and the old side through core', async () => {
   const { root, git, write } = fixture();
@@ -176,6 +191,10 @@ it('loads the staged snapshot separately from the working tree', async () => {
   const staged = await load(root, 'HEAD', new Set(), undefined, '');
   expect(staged.files[0].hunks[0].lines.some((l) => l.content === 'four')).toBe(true);
   const r = review();
+  await r.start(undefined, 'HEAD', '');
+  expect((await r.content(r.files[0], 'new'))[1]).toBe('four');
+  expect(r.state().source).toMatchObject({ gitDiffArgs: '--cached' });
+  await r.end();
   await r.start(undefined, 'index');
   expect((await r.content(r.files[0], 'old'))[1]).toBe('four');
   expect((await r.content(r.files[0], 'new'))[1]).toBe('five');
