@@ -1,7 +1,7 @@
 import * as v from 'vscode';
 import { strict as assert } from 'node:assert';
 import { execFileSync } from 'node:child_process';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { writeFileSync, readFileSync } from 'node:fs';
 
 import type { activate } from '../src/extension';
@@ -248,5 +248,123 @@ export async function run() {
   assert.ok(tab instanceof v.TabInputTextDiff);
   assert.equal(tab.modified.toString(), modifiedUri.toString());
   await r.end();
+
+  // GitLens is not installed in the test host. Serve its revision URIs from Git.
+  const empty = '0'.repeat(40) + '-';
+  const changes = new v.EventEmitter<v.FileChangeEvent[]>();
+  const show = (uri: v.Uri) => {
+    const { ref } = JSON.parse(Buffer.from(uri.authority, 'hex').toString('utf8'));
+    if (ref === empty) return Buffer.alloc(0);
+    try {
+      return execFileSync('git', ['show', ref + ':' + relative(r.root, uri.path)], {
+        cwd: r.root,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+    } catch {
+      throw v.FileSystemError.FileNotFound(uri);
+    }
+  };
+  const denied = () => {
+    throw v.FileSystemError.NoPermissions();
+  };
+  const gitlens = v.workspace.registerFileSystemProvider(
+    'gitlens',
+    {
+      onDidChangeFile: changes.event,
+      watch: () => new v.Disposable(() => {}),
+      stat: (uri) => ({ type: v.FileType.File, ctime: 0, mtime: 0, size: show(uri).length }),
+      readFile: show,
+      readDirectory: denied,
+      createDirectory: denied,
+      writeFile: denied,
+      delete: denied,
+      rename: denied,
+    },
+    { isReadonly: true, isCaseSensitive: true },
+  );
+  const lens = (path: string, ref: string) =>
+    v.Uri.from({
+      scheme: 'gitlens',
+      authority: Buffer.from(JSON.stringify({ ref, repoPath: r.root }), 'utf8').toString('hex'),
+      path: v.Uri.file(join(r.root, path)).path,
+      // GitLens adds a display query. Resolution must ignore it.
+      query: JSON.stringify({ ref: ref.slice(0, 7) }),
+    });
+  const ranges = async (uri: v.Uri) => {
+    const found = await api.controller.commentingRangeProvider!.provideCommentingRanges(
+      await v.workspace.openTextDocument(uri),
+      new v.CancellationTokenSource().token,
+    );
+    return (found && (Array.isArray(found) ? found : found.ranges)) ?? [];
+  };
+  const comment = async (uri: v.Uri, line: number, text: string) => {
+    const draft = api.controller.createCommentThread(uri, new v.Range(line, 0, line, 0), []);
+    const submission = api.submit({ thread: draft, text });
+    await delay(500);
+    await v.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
+    await submission;
+    await delay(500);
+    return r.model.notes.at(-1)!;
+  };
+  try {
+    // Use a new commit. VS Code 1.97 keeps the closed multi-diff editors above
+    // visible, and the UI moves a thread to its canonical git: URI when that is
+    // visible.
+    writeFileSync(join(r.root, 'other.ts'), 'after\nmore\n');
+    writeFileSync(join(r.root, 'added.ts'), 'export const added = true;\n');
+    git('add', 'other.ts', 'added.ts');
+    git('commit', '-qm', 'Add file');
+    const parent = git('rev-parse', 'HEAD~1');
+    const commit = git('rev-parse', 'HEAD');
+    // A branch name on the left side proves the review pins it to a commit.
+    git('branch', 'gitlens-base', parent);
+    const lensLeft = lens('other.ts', 'gitlens-base');
+    const lensRight = lens('other.ts', commit);
+    await v.commands.executeCommand('workbench.action.closeAllEditors');
+    await v.commands.executeCommand('vscode.diff', lensLeft, lensRight, 'GitLens other.ts');
+    await delay(1500);
+    for (const uri of [lensLeft, lensRight])
+      assert.ok((await ranges(uri)).length, 'GitLens ranges for ' + uri);
+    const lensNote = await comment(lensLeft, 0, 'Why change this value?');
+    assert.equal(r.base, parent);
+    assert.equal(r.right, commit);
+    assert.equal(lensNote.filePath, 'other.ts');
+    assert.equal(lensNote.lineRange?.side, 'old');
+    assert.equal(api.ui.origins.get(lensNote)?.uri.toString(), lensLeft.toString());
+    assert.ok(
+      [...api.ui.threads.keys()].includes(lensLeft.toString() + '#' + lensNote.id),
+      'GitLens thread stays on the GitLens URI',
+    );
+    await r.end();
+
+    // A GitLens commit multi-diff marks the missing left side of an added file
+    // with an empty ref. VS Code drops multi-diff entries without a left URI.
+    const otherLeft = lens('other.ts', parent);
+    const added = lens('added.ts', commit);
+    await v.commands.executeCommand('workbench.action.closeAllEditors');
+    await v.commands.executeCommand('_workbench.openMultiDiffEditor', {
+      title: 'GitLens commit',
+      resources: [
+        { originalUri: otherLeft, modifiedUri: lensRight },
+        { originalUri: lens('added.ts', empty), modifiedUri: added },
+      ],
+    });
+    await delay(1500);
+    for (const uri of [otherLeft, lensRight])
+      assert.ok((await ranges(uri)).length, 'GitLens multi-diff ranges for ' + uri);
+    assert.deepEqual(await ranges(added), [], 'Added GitLens file needs an active review');
+    const multiNote = await comment(lensRight, 1, 'Explain the extra line');
+    assert.equal(r.base, parent);
+    assert.equal(r.right, commit);
+    assert.equal(multiNote.lineRange?.side, 'new');
+    assert.equal(api.ui.origins.get(multiNote)?.uri.toString(), lensRight.toString());
+    assert.ok(r.file('added.ts'), 'Added file is in the review');
+    assert.ok((await ranges(added)).length, 'Added GitLens file ranges after review start');
+    console.log('Self Review GitLens scenarios passed');
+  } finally {
+    await r.end();
+    gitlens.dispose();
+    changes.dispose();
+  }
   console.log('Self Review integration passed', v.version);
 }
