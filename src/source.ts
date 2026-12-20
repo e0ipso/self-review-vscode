@@ -14,6 +14,32 @@ export function gitRef(query: string) {
     /* Other providers can also own git URIs. */
   }
 }
+/** A diff side: a Git ref ('' is the index), the working tree, or no file. */
+export type Side =
+  { path: string; ref: string } | { path: string; worktree: true } | { path: string; empty: true };
+const zero = '0'.repeat(40);
+const special: Record<string, (path: string) => Side> = {
+  [zero]: (path) => ({ path, worktree: true }),
+  [zero + ':']: (path) => ({ path, ref: '' }),
+  [zero + '-']: (path) => ({ path, empty: true }),
+};
+// The authority format is internal to GitLens, so fail closed on any surprise.
+// The path stays POSIX-style; callers convert it with Uri.file(path).fsPath.
+export function gitlensRef(uri: { scheme: string; authority: string; path: string }): Side | undefined {
+  if (uri.scheme !== 'gitlens' || !/^(?:[0-9a-f]{2})+$/i.test(uri.authority)) return;
+  try {
+    const { ref, uncPath, submoduleSha } = JSON.parse(
+      Buffer.from(uri.authority, 'hex').toString('utf8'),
+    );
+    if (typeof ref !== 'string' || submoduleSha !== undefined) return;
+    if (uncPath !== undefined && typeof uncPath !== 'string') return;
+    const path = (uncPath ?? '') + uri.path;
+    if (Object.hasOwn(special, ref)) return special[ref](path);
+    if (revision(ref)) return { path, ref };
+  } catch {
+    /* Not a GitLens authority we understand. */
+  }
+}
 // Resolve names before passing anything to the diff loader. Keep Git options,
 // paths and reflog expressions out of review sources.
 function revision(ref: string) {

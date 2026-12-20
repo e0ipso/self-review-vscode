@@ -138,8 +138,14 @@ through `window.tabGroups`, including each `TabInputTextDiff` in a multi-file ta
 | Changes | `git:` ref `~` | `file:` | index if the file has staged changes, else HEAD |
 | Staged Changes | `git:` ref `HEAD` | `git:` ref `""` (index) | HEAD |
 | Graph compare, View Commit, Timeline | `git:` ref `<sha>` | `git:` ref `<sha>` or `file:` | preserve both sides |
+| GitLens compare (`gitlens.diffWith`) | `gitlens:` ref `<ref>` | `gitlens:` ref `<ref>` or `file:` | the left ref, pinned to a SHA |
+| GitLens commit "Changes in `<sha>`" | `gitlens:` parent SHA (none for an added file) | `gitlens:` commit SHA | the parent. Added and deleted files use the active review's base |
 | Untracked file | no diff, plain `file:` editor | | |
 | Merge conflict | no diff | | not supported |
+
+GitLens (version 19.8.0 checked) opens `gitlens:` URIs. The authority is hex-encoded UTF-8 JSON `{ ref, repoPath, uncPath?, submoduleSha? }`. The path is the absolute file path with a leading `/`. Prepend `uncPath` when it exists. The query is display-only. Do not read it. `gitlens.diffWith` pairs are `gitlens:` with `gitlens:`, or `gitlens:` with `file:`. The commit multi-diff puts the parent SHA on the left and the commit SHA on the right. Staged sides arrive as built-in `git:` `~` URIs. Self Review ignores submodule URIs.
+
+GitLens has three special refs: `0000…0` (working tree), `0000…0:` (staged) and `0000…0-` (deleted or missing). The format is internal to GitLens, so decode it defensively and fail closed.
 
 Resolve `~` with the git extension API (`repository.state.indexChanges`).
 
