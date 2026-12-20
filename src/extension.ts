@@ -6,7 +6,7 @@ import { Review } from './review';
 import { Images } from './images';
 import { UI, Display } from './ui';
 import { capture, fence, linesOf, mapLine, pathOf, shift, verify } from './model';
-import { gitRef, gitlensRef, load, sourceFor, resolveSource } from './source';
+import { gitRef, gitlensRef, load, pin, sourceFor, resolveSource } from './source';
 import type { Side } from './source';
 import {
   copyApplyPrompt,
@@ -178,9 +178,11 @@ export async function activate(context: v.ExtensionContext) {
   api.repositories.forEach(connect);
   async function resolve(r: Review, uri: v.Uri) {
     const path = relativePath(r, uri),
-      state = repo(r)?.state;
+      state = repo(r)?.state,
+      own = side(uri);
     const matches = (c: Change) => relativePath(r, c.uri) === path;
-    if (state?.mergeChanges.some(matches)) return;
+    // An empty side has no lines to comment on.
+    if (!own || 'empty' in own || state?.mergeChanges.some(matches)) return;
     const untracked =
       state?.untrackedChanges?.some(matches) ||
       state?.workingTreeChanges.some((c) => matches(c) && c.status === 7);
@@ -200,20 +202,23 @@ export async function activate(context: v.ExtensionContext) {
       );
     const left = pair && side(pair.original),
       right = pair && side(pair.modified);
-    if (left && 'empty' in left) {
+    const blank = (u: v.Uri, s?: Side) => u.scheme === 'gitlens' && !!s && 'empty' in s;
+    // GitLens has no ref for the missing side of an added or deleted file, and
+    // VS Code drops multi-diff entries without that side. Accept the shown side
+    // only when it is a side of the active review.
+    if (pair ? blank(pair.original, left) || blank(pair.modified, right) : uri.scheme === 'gitlens') {
+      if (r.base && r.file(path)) {
+        const at = 'ref' in own ? own.ref && (await pin(r.root, own.ref)) : undefined;
+        const old = pair ? uri.toString() === pair.original.toString() : at !== r.right;
+        if (at === (old ? r.base : r.right))
+          return { path, base: r.base, right: r.right, old, untracked: false, lens: true };
+      }
+    } else if (left && 'empty' in left) {
       if (r.base && r.file(path))
         return { path, base: r.base, right: r.right, old: false, untracked: false };
     } else if (pair && ['git', 'gitlens'].includes(pair.original.scheme)) {
-      // An empty right side stands for the review's right side. GitLens marks
-      // a missing file without its ref, so it needs an active review.
-      if (
-        !left ||
-        !('ref' in left) ||
-        !right ||
-        ('empty' in right && pair.modified.scheme === 'gitlens' && !r.base) ||
-        !owns(r, pair.original) ||
-        !owns(r, pair.modified)
-      )
+      // An empty right side stands for the review's right side.
+      if (!left || !('ref' in left) || !right || !owns(r, pair.original) || !owns(r, pair.modified))
         return;
       const target = 'ref' in right ? right.ref : 'empty' in right ? r.right : undefined;
       const base = sourceFor(left.ref, target, !!state?.indexChanges.some(matches));
@@ -223,6 +228,7 @@ export async function activate(context: v.ExtensionContext) {
           ...(await resolveSource(r.root, base, target)),
           old: uri.toString() === pair.original.toString(),
           untracked: false,
+          lens: [pair.original, pair.modified].some((u) => u.scheme === 'gitlens'),
         };
     }
     if (uri.scheme === 'file' && r.right === undefined && r.base && (r.file(path) || untracked))
@@ -285,7 +291,11 @@ export async function activate(context: v.ExtensionContext) {
     if (!r.base && !(await start(r, s.base, undefined, false, s.right))) throw new v.CancellationError();
     const different = r.base !== s.base || r.right !== s.right;
     if (different && r.model.notes.length)
-      throw Error('Finish or discard the current review before commenting on another comparison.');
+      throw Error(
+        s.lens
+          ? 'Finish or discard the current review before commenting on another comparison. GitLens compares each file at the commit that last changed it, so compare revisions from the Git graph to review several files together.'
+          : 'Finish or discard the current review before commenting on another comparison.',
+      );
     if (s.untracked) r.extra.add(s.path);
     if (different || s.untracked || !r.file(s.path)) await r.reload(s);
     const f = r.file(s.path);

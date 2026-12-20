@@ -29,7 +29,7 @@ export function gitlensRef(uri: { scheme: string; authority: string; path: strin
   if (uri.scheme !== 'gitlens' || !/^(?:[0-9a-f]{2})+$/i.test(uri.authority)) return;
   try {
     const { ref, uncPath, submoduleSha } = JSON.parse(
-      Buffer.from(uri.authority, 'hex').toString('utf8'),
+      new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(uri.authority, 'hex')),
     );
     if (typeof ref !== 'string' || submoduleSha !== undefined) return;
     if (uncPath !== undefined && typeof uncPath !== 'string') return;
@@ -57,22 +57,23 @@ export function sourceFor(left: string, right: string | undefined, staged: boole
   if (left && left !== '~' && right !== '~') return left;
 }
 
+/** Resolve a ref to the full object ID of its commit. */
+export async function pin(root: string, ref: string) {
+  if (!revision(ref)) throw Error('Invalid Git revision');
+  if (/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(ref)) return ref;
+  const result = await core.defaultGitRunner(
+    'git',
+    ['rev-parse', '--verify', '--end-of-options', ref + '^{commit}'],
+    { cwd: root },
+  );
+  const sha = result.stdout.trim();
+  if (result.exitCode || !commit.test(sha)) throw Error('Cannot resolve Git revision ' + ref);
+  return sha;
+}
 export async function resolveSource(root: string, base: string, right?: string) {
-  async function pin(ref: string) {
-    if (!revision(ref)) throw Error('Invalid Git revision');
-    if (/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(ref)) return ref;
-    const result = await core.defaultGitRunner(
-      'git',
-      ['rev-parse', '--verify', '--end-of-options', ref + '^{commit}'],
-      { cwd: root },
-    );
-    const sha = result.stdout.trim();
-    if (result.exitCode || !commit.test(sha)) throw Error('Cannot resolve Git revision ' + ref);
-    return sha;
-  }
   if (right === undefined && (base === 'HEAD' || base === 'index')) return { base, right };
   if (right === '' && base === 'HEAD') return { base, right };
-  const [left, target] = await Promise.all([pin(base), right ? pin(right) : right]);
+  const [left, target] = await Promise.all([pin(root, base), right ? pin(root, right) : right]);
   return { base: left, right: target };
 }
 

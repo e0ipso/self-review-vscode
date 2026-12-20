@@ -26,7 +26,7 @@ Start a review, check an AI finding against its callers, and apply a suggested f
 
 ## How it works
 
-1. Open a Git diff in **Source Control**, or compare two revisions in the Git graph or GitLens.
+1. Open a Git diff in **Source Control**, or compare two revisions in the Git graph, or open a commit's changes in GitLens.
 2. Select lines, choose **Comment on Selected Lines**, pick a category, and submit. Your first comment starts the review. Paste a screenshot or use **Attach Image** to add one.
 3. Choose **Finish Review**. Self Review writes `review.xml` and copies a prompt for your agent.
 4. Paste the prompt into your coding assistant. It runs `/self-review-apply` on your feedback.

@@ -75,6 +75,14 @@ it('parses GitLens URIs defensively and pins branch refs', async () => {
     uri('zz'),
     uri('abc'),
     uri(Buffer.from('{bad', 'utf8').toString('hex')),
+    // Malformed UTF-8 must not decode to a different ref.
+    uri(
+      Buffer.concat([
+        Buffer.from('{"ref":"ma'),
+        Buffer.from([0x80]),
+        Buffer.from('in","repoPath":"/repo"}'),
+      ]).toString('hex'),
+    ),
     uri({ ref: sha, repoPath: '/repo' }, '/repo/a.ts', 'git'),
   ])
     expect(gitlensRef(bad)).toBeUndefined();
