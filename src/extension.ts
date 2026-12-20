@@ -6,7 +6,8 @@ import { Review } from './review';
 import { Images } from './images';
 import { UI, Display } from './ui';
 import { capture, fence, linesOf, mapLine, pathOf, shift, verify } from './model';
-import { gitRef, load, sourceFor, resolveSource } from './source';
+import { gitRef, gitlensRef, load, sourceFor, resolveSource } from './source';
+import type { Side } from './source';
 import {
   copyApplyPrompt,
   copySavedReviewPrompt,
@@ -32,14 +33,23 @@ const reviews: Review[] = [];
 const report = (e: unknown) => {
   void v.window.showErrorMessage('Self Review: ' + (e instanceof Error ? e.message : String(e)));
 };
-const relativePath = (r: Review, uri: v.Uri) =>
-  relative(r.root, gitRef(uri.query)?.path ?? uri.fsPath)
+const relativePath = (r: Review, uri: v.Uri) => {
+  const lens = gitlensRef(uri);
+  return relative(r.root, lens ? v.Uri.file(lens.path).fsPath : (gitRef(uri.query)?.path ?? uri.fsPath))
     .split(sep)
     .join('/');
+};
 const owns = (r: Review, u: v.Uri) => {
   const path = relativePath(r, u);
   return path !== '..' && !path.startsWith('../') && !path.startsWith('/');
 };
+// Undefined means the diff side is not supported.
+function side(u: v.Uri): Side | undefined {
+  if (u.scheme === 'git') return gitRef(u.query);
+  if (u.scheme === 'gitlens') return gitlensRef(u);
+  if (u.scheme === 'file') return { path: u.fsPath, worktree: true };
+  if (u.scheme === 'self-review-empty') return { path: u.fsPath, empty: true };
+}
 
 export async function activate(context: v.ExtensionContext) {
   if (!context.storageUri) return;
@@ -188,28 +198,29 @@ export async function activate(context: v.ExtensionContext) {
           i instanceof v.TabInputTextDiff &&
           [i.original, i.modified].some((u) => u.toString() === uri.toString()),
       );
-    if (pair?.original.scheme === 'self-review-empty' && r.base && r.file(path))
-      return { path, base: r.base, right: r.right, old: false, untracked: false };
-    if (pair && pair.original.scheme === 'git') {
-      const left = gitRef(pair.original.query),
-        right =
-          pair.modified.scheme === 'git'
-            ? gitRef(pair.modified.query)
-            : pair.modified.scheme === 'self-review-empty'
-              ? { ref: r.right }
-              : undefined;
+    const left = pair && side(pair.original),
+      right = pair && side(pair.modified);
+    if (left && 'empty' in left) {
+      if (r.base && r.file(path))
+        return { path, base: r.base, right: r.right, old: false, untracked: false };
+    } else if (pair && ['git', 'gitlens'].includes(pair.original.scheme)) {
+      // An empty right side stands for the review's right side. GitLens marks
+      // a missing file without its ref, so it needs an active review.
       if (
         !left ||
-        (!right && !['file', 'self-review-empty'].includes(pair.modified.scheme)) ||
+        !('ref' in left) ||
+        !right ||
+        ('empty' in right && pair.modified.scheme === 'gitlens' && !r.base) ||
         !owns(r, pair.original) ||
         !owns(r, pair.modified)
       )
         return;
-      const base = sourceFor(left.ref, right?.ref, !!state?.indexChanges.some(matches));
+      const target = 'ref' in right ? right.ref : 'empty' in right ? r.right : undefined;
+      const base = sourceFor(left.ref, target, !!state?.indexChanges.some(matches));
       if (base)
         return {
           path,
-          ...(await resolveSource(r.root, base, right?.ref)),
+          ...(await resolveSource(r.root, base, target)),
           old: uri.toString() === pair.original.toString(),
           untracked: false,
         };
@@ -229,7 +240,7 @@ export async function activate(context: v.ExtensionContext) {
     return pending;
   }
   async function commentingRanges(doc: v.TextDocument, token?: v.CancellationToken) {
-    if (!['git', 'file'].includes(doc.uri.scheme)) return;
+    if (!['git', 'gitlens', 'file'].includes(doc.uri.scheme)) return;
     const r = find(doc.uri);
     if (!r) return;
     const s = await resolve(r, doc.uri);
@@ -297,7 +308,8 @@ export async function activate(context: v.ExtensionContext) {
       lineRange.start = mapLine(lines, target, lineRange.start);
       verify(note, target);
     }
-    if (thread.uri.scheme === 'git') ui.origins.set(note, { uri: thread.uri, range: thread.range });
+    if (['git', 'gitlens'].includes(thread.uri.scheme))
+      ui.origins.set(note, { uri: thread.uri, range: thread.range });
     images.pending.delete(thread);
     thread.dispose();
     r.changed();

@@ -257,7 +257,7 @@
       "editor/title": [
         {
           "command": "selfReview.addLineComment",
-          "when": "(isInDiffEditor && (resourceScheme == git || resourceScheme == file)) || activeEditor == multiDiffEditor",
+          "when": "(isInDiffEditor && (resourceScheme == git || resourceScheme == gitlens || resourceScheme == file)) || activeEditor == multiDiffEditor",
           "group": "navigation@1"
         },
         {
