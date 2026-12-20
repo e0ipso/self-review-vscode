@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.0](https://github.com/e0ipso/self-review-vscode/compare/v0.4.1...v0.5.0) (2026-12-20)
+
+### Features
+
+* support comments in GitLens commit diffs and single-file comparisons ([#2](https://github.com/e0ipso/self-review-vscode/issues/2)) ([df443d3](https://github.com/e0ipso/self-review-vscode/commit/df443d363b4ae89b32b0cb98e964f10f3a22ab68)), closes [#1](https://github.com/e0ipso/self-review-vscode/issues/1)
+
 ## [0.4.1](https://github.com/e0ipso/self-review-vscode/compare/v0.4.0...v0.4.1) (2026-12-19)
 
 ### Bug Fixes
