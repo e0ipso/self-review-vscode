@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import * as core from '@self-review/core';
 import { capture, exportNote, mapLine, Note, shift, verify } from '../src/model';
-import { gitRef, sourceFor, resolveSource, load } from '../src/source';
+import { gitRef, gitlensRef, sourceFor, resolveSource, load } from '../src/source';
 import { Review } from '../src/review';
 
 const dirs: string[] = [];
@@ -52,6 +52,49 @@ it('recognizes supported native diff pairs and ignores malformed queries', () =>
   expect(sourceFor('~', undefined, false)).toBe('HEAD');
   expect(sourceFor('HEAD', '', true)).toBe('HEAD');
   expect(sourceFor('deadbee', 'HEAD', false)).toBe('deadbee');
+});
+it('parses GitLens URIs defensively and pins branch refs', async () => {
+  const hex = (x: unknown) => Buffer.from(JSON.stringify(x), 'utf8').toString('hex');
+  const uri = (x: unknown, path = '/repo/a.ts', scheme = 'gitlens') => ({
+    scheme,
+    authority: typeof x === 'string' ? x : hex(x),
+    path,
+  });
+  const at = (ref: unknown, extra = {}) => gitlensRef(uri({ ref, repoPath: '/repo', ...extra }));
+  const sha = 'a'.repeat(40),
+    zero = '0'.repeat(40);
+  expect(at(sha)).toEqual({ path: '/repo/a.ts', ref: sha });
+  expect(at(sha, { uncPath: '//server/share' })).toEqual({
+    path: '//server/share/repo/a.ts',
+    ref: sha,
+  });
+  expect(at(zero + '-')).toEqual({ path: '/repo/a.ts', empty: true });
+  expect(at(zero + ':')).toEqual({ path: '/repo/a.ts', ref: '' });
+  expect(at(zero)).toEqual({ path: '/repo/a.ts', worktree: true });
+  for (const bad of [
+    uri('zz'),
+    uri('abc'),
+    uri(Buffer.from('{bad', 'utf8').toString('hex')),
+    // Malformed UTF-8 must not decode to a different ref.
+    uri(
+      Buffer.concat([
+        Buffer.from('{"ref":"ma'),
+        Buffer.from([0x80]),
+        Buffer.from('in","repoPath":"/repo"}'),
+      ]).toString('hex'),
+    ),
+    uri({ ref: sha, repoPath: '/repo' }, '/repo/a.ts', 'git'),
+  ])
+    expect(gitlensRef(bad)).toBeUndefined();
+  for (const ref of [1, null, '-x', 'a..b', 'a b', 'HEAD@{1}', 'a:b']) expect(at(ref)).toBeUndefined();
+  expect(at(sha, { submoduleSha: sha })).toBeUndefined();
+  expect(at(sha, { uncPath: 1 })).toBeUndefined();
+  const { root, git } = fixture();
+  git('checkout', '-qB', 'main');
+  const branch = at('main');
+  expect(branch).toEqual({ path: '/repo/a.ts', ref: 'main' });
+  const base = branch && 'ref' in branch ? branch.ref : '';
+  expect(await resolveSource(root, base)).toEqual({ base: git('rev-parse', 'HEAD') });
 });
 it('pins both revisions through draft restore, export and resume independently of HEAD', async () => {
   const { root, git, first, review } = fixture();

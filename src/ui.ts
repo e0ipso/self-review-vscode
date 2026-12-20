@@ -183,14 +183,17 @@ export class UI implements v.TreeDataProvider<Node> {
       status.show();
       for (const n of r.model.notes) {
         const origin = this.origins.get(n);
-        const visible =
-          origin &&
-          v.window.visibleTextEditors.find((e) => e.document.uri.toString() === origin.uri.toString());
         const canonical = location(r, n);
+        const shown = (u: v.Uri) =>
+          v.window.visibleTextEditors.some((e) => e.document.uri.toString() === u.toString());
+        // Keep a thread in the diff where it was written while that diff is visible.
+        // A built-in diff yields to the canonical one; a GitLens diff does not,
+        // because the review tree only opens built-in diffs.
         const original =
-          visible &&
+          origin &&
           !n.stale &&
-          !v.window.visibleTextEditors.some((e) => e.document.uri.toString() === canonical.toString());
+          shown(origin.uri) &&
+          (origin.uri.scheme === 'gitlens' || !shown(canonical));
         const uri = original ? origin.uri : canonical,
           key = uri.toString() + '#' + n.id;
         alive.add(key);

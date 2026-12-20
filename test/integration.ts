@@ -1,7 +1,7 @@
 import * as v from 'vscode';
 import { strict as assert } from 'node:assert';
 import { execFileSync } from 'node:child_process';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { writeFileSync, readFileSync } from 'node:fs';
 
 import type { activate } from '../src/extension';
@@ -248,5 +248,163 @@ export async function run() {
   assert.ok(tab instanceof v.TabInputTextDiff);
   assert.equal(tab.modified.toString(), modifiedUri.toString());
   await r.end();
+
+  // GitLens is not installed in the test host. Serve its revision URIs from Git.
+  const empty = '0'.repeat(40) + '-';
+  const changes = new v.EventEmitter<v.FileChangeEvent[]>();
+  const show = (uri: v.Uri) => {
+    const { ref } = JSON.parse(Buffer.from(uri.authority, 'hex').toString('utf8'));
+    if (ref === empty) return Buffer.alloc(0);
+    try {
+      return execFileSync('git', ['show', ref + ':' + relative(r.root, uri.path)], {
+        cwd: r.root,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+    } catch {
+      throw v.FileSystemError.FileNotFound(uri);
+    }
+  };
+  const denied = () => {
+    throw v.FileSystemError.NoPermissions();
+  };
+  const gitlens = v.workspace.registerFileSystemProvider(
+    'gitlens',
+    {
+      onDidChangeFile: changes.event,
+      watch: () => new v.Disposable(() => {}),
+      stat: (uri) => ({ type: v.FileType.File, ctime: 0, mtime: 0, size: show(uri).length }),
+      readFile: show,
+      readDirectory: denied,
+      createDirectory: denied,
+      writeFile: denied,
+      delete: denied,
+      rename: denied,
+    },
+    { isReadonly: true, isCaseSensitive: true },
+  );
+  const lens = (path: string, ref: string) =>
+    v.Uri.from({
+      scheme: 'gitlens',
+      authority: Buffer.from(JSON.stringify({ ref, repoPath: r.root }), 'utf8').toString('hex'),
+      path: v.Uri.file(join(r.root, path)).path,
+      // GitLens adds a display query. Resolution must ignore it.
+      query: JSON.stringify({ ref: ref.slice(0, 7) }),
+    });
+  const ranges = async (uri: v.Uri) => {
+    const found = await api.controller.commentingRangeProvider!.provideCommentingRanges(
+      await v.workspace.openTextDocument(uri),
+      new v.CancellationTokenSource().token,
+    );
+    return (found && (Array.isArray(found) ? found : found.ranges)) ?? [];
+  };
+  const comment = async (uri: v.Uri, line: number, text: string) => {
+    const draft = api.controller.createCommentThread(uri, new v.Range(line, 0, line, 0), []);
+    const submission = api.submit({ thread: draft, text });
+    await delay(500);
+    await v.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
+    await submission.catch((e) => {
+      draft.dispose();
+      throw e;
+    });
+    await delay(500);
+    return r.model.notes.at(-1)!;
+  };
+  try {
+    // One commit changes, adds and deletes a file.
+    writeFileSync(join(r.root, 'other.ts'), 'after\nmore\n');
+    writeFileSync(join(r.root, 'added.ts'), 'export const added = true;\n');
+    git('add', 'other.ts', 'added.ts');
+    git('rm', '-q', 'pricing.ts');
+    git('commit', '-qm', 'Add file');
+    const parent = git('rev-parse', 'HEAD~1');
+    const commit = git('rev-parse', 'HEAD');
+    // A branch name on the left side proves the review pins it to a commit.
+    git('branch', 'gitlens-base', parent);
+    const lensLeft = lens('other.ts', 'gitlens-base');
+    const lensRight = lens('other.ts', commit);
+    await v.commands.executeCommand('workbench.action.closeAllEditors');
+    await v.commands.executeCommand('vscode.diff', lensLeft, lensRight, 'GitLens other.ts');
+    // The canonical git: side is also visible. The thread must stay in the GitLens diff.
+    await v.window.showTextDocument(uriFor(r.root, 'other.ts', parent), {
+      viewColumn: v.ViewColumn.Beside,
+      preserveFocus: true,
+    });
+    await delay(1500);
+    for (const uri of [lensLeft, lensRight])
+      assert.ok((await ranges(uri)).length, 'GitLens ranges for ' + uri);
+    const lensNote = await comment(lensLeft, 0, 'Why change this value?');
+    assert.equal(r.base, parent);
+    assert.equal(r.right, commit);
+    assert.equal(lensNote.filePath, 'other.ts');
+    assert.equal(lensNote.lineRange?.side, 'old');
+    assert.equal(api.ui.origins.get(lensNote)?.uri.toString(), lensLeft.toString());
+    assert.ok(
+      [...api.ui.threads.keys()].includes(lensLeft.toString() + '#' + lensNote.id),
+      'GitLens thread stays on the GitLens URI',
+    );
+    await r.end();
+
+    // GitLens opens "Changes in <sha>" with vscode.changes. Added and deleted
+    // files have no URI on one side, and VS Code drops them from textDiffs.
+    const otherLeft = lens('other.ts', parent);
+    const added = lens('added.ts', commit);
+    const deleted = lens('pricing.ts', parent);
+    await v.commands.executeCommand('workbench.action.closeAllEditors');
+    await v.commands.executeCommand('vscode.changes', 'Changes in ' + commit.slice(0, 7), [
+      [lensRight, otherLeft, lensRight],
+      [added, undefined, added],
+      [deleted, deleted, undefined],
+    ]);
+    await delay(1500);
+    for (const uri of [otherLeft, lensRight])
+      assert.ok((await ranges(uri)).length, 'GitLens multi-diff ranges for ' + uri);
+    assert.deepEqual(await ranges(added), [], 'Added GitLens file needs an active review');
+    assert.deepEqual(await ranges(deleted), [], 'Deleted GitLens file needs an active review');
+    const multiNote = await comment(lensRight, 1, 'Explain the extra line');
+    assert.equal(r.base, parent);
+    assert.equal(r.right, commit);
+    assert.equal(multiNote.lineRange?.side, 'new');
+    assert.equal(api.ui.origins.get(multiNote)?.uri.toString(), lensRight.toString());
+    assert.ok(r.file('added.ts'), 'Added file is in the review');
+    assert.ok((await ranges(added)).length, 'Added GitLens file ranges after review start');
+    assert.ok((await ranges(deleted)).length, 'Deleted GitLens file ranges after review start');
+
+    // A GitLens comparison marks a missing side with an empty ref. The empty
+    // side gets no ranges. The other side must show the review's right side.
+    git('branch', 'gitlens-head', commit);
+    const blank = lens('added.ts', empty);
+    const named = lens('added.ts', 'gitlens-head');
+    await v.commands.executeCommand('vscode.diff', blank, named, 'GitLens added.ts');
+    await delay(1500);
+    assert.deepEqual(await ranges(blank), [], 'Empty GitLens side has no ranges');
+    assert.ok((await ranges(named)).length, 'Added file at the review commit');
+    writeFileSync(join(r.root, 'added.ts'), 'export const added = false;\n');
+    git('commit', '-qam', 'Change added file');
+    const later = lens('added.ts', git('rev-parse', 'HEAD'));
+    await v.commands.executeCommand('vscode.diff', blank, later, 'GitLens added.ts later');
+    await delay(1500);
+    assert.deepEqual(await ranges(later), [], 'Added file at another commit has no ranges');
+    // A deleted file must show the review's base on the left.
+    const gone = lens('pricing.ts', empty);
+    await v.commands.executeCommand('vscode.diff', deleted, gone, 'GitLens pricing.ts');
+    await delay(1500);
+    assert.ok((await ranges(deleted)).length, 'Deleted file at the review base');
+    const older = lens('pricing.ts', base);
+    await v.commands.executeCommand('vscode.diff', older, gone, 'GitLens pricing.ts older');
+    await delay(1500);
+    assert.deepEqual(await ranges(older), [], 'Deleted file at another commit has no ranges');
+
+    // A GitLens diff of another commit pair fails with the GitLens message.
+    const earlier = lens('other.ts', right);
+    await v.commands.executeCommand('vscode.diff', lens('other.ts', base), earlier, 'GitLens earlier');
+    await delay(1500);
+    await assert.rejects(comment(earlier, 0, 'Another comparison'), /GitLens compares/);
+    assert.equal(r.model.notes.length, 1);
+    console.log('Self Review GitLens scenarios passed');
+  } finally {
+    await r.end();
+    gitlens.dispose();
+    changes.dispose();
+  }
   console.log('Self Review integration passed', v.version);
 }
