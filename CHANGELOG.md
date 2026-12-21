@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.0.0](https://github.com/e0ipso/self-review-vscode/compare/v0.5.1...v1.0.0) (2026-12-21)
+
+### ⚠ BREAKING CHANGES
+
+* Open Review Guide no longer starts the desktop app, and the desktop app path setting is removed.
+
+### Features
+
+* open review guides inside VS Code ([#5](https://github.com/e0ipso/self-review-vscode/issues/5)) ([ecd8d45](https://github.com/e0ipso/self-review-vscode/commit/ecd8d4519aa850b6371c9530d5120f9d283cebbe))
+
 ## [0.5.1](https://github.com/e0ipso/self-review-vscode/compare/v0.5.0...v0.5.1) (2026-12-21)
 
 ### Bug Fixes
