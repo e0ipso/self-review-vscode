@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.1](https://github.com/e0ipso/self-review-vscode/compare/v0.5.0...v0.5.1) (2026-12-21)
+
+### Bug Fixes
+
+* use repository-relative paths in the apply prompt ([#4](https://github.com/e0ipso/self-review-vscode/issues/4)) ([259d82f](https://github.com/e0ipso/self-review-vscode/commit/259d82fd571829bf9aaa12b727f67128cc27a032))
+
 ## [0.5.0](https://github.com/e0ipso/self-review-vscode/compare/v0.4.1...v0.5.0) (2026-12-20)
 
 ### Features
