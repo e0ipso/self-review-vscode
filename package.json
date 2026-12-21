@@ -136,6 +136,20 @@
         "category": "Self Review"
       },
       {
+        "command": "selfReview.guidePrevious",
+        "title": "Previous Guide Stop",
+        "category": "Self Review",
+        "icon": "$(arrow-up)",
+        "enablement": "selfReview.guided"
+      },
+      {
+        "command": "selfReview.guideNext",
+        "title": "Next Guide Stop",
+        "category": "Self Review",
+        "icon": "$(arrow-down)",
+        "enablement": "selfReview.guided"
+      },
+      {
         "command": "selfReview.openWorkingFile",
         "title": "Open Working File",
         "category": "Self Review",
@@ -176,6 +190,11 @@
         "category": "Self Review"
       },
       {
+        "command": "selfReview.openStop",
+        "title": "Open Guide Stop",
+        "category": "Self Review"
+      },
+      {
         "command": "selfReview.saveEdit",
         "title": "Save Changes",
         "category": "Self Review"
@@ -189,34 +208,44 @@
     "menus": {
       "view/title": [
         {
+          "command": "selfReview.guidePrevious",
+          "when": "view == selfReview.files && selfReview.guided",
+          "group": "navigation@1"
+        },
+        {
+          "command": "selfReview.guideNext",
+          "when": "view == selfReview.files && selfReview.guided",
+          "group": "navigation@2"
+        },
+        {
           "command": "selfReview.start",
           "when": "view == selfReview.files && !selfReview.active",
-          "group": "navigation@1"
+          "group": "navigation@3"
         },
         {
           "command": "selfReview.resume",
           "when": "view == selfReview.files && !selfReview.active",
-          "group": "navigation@2"
+          "group": "navigation@4"
         },
         {
           "command": "selfReview.addReviewComment",
           "when": "view == selfReview.files && selfReview.active",
-          "group": "navigation@1"
+          "group": "navigation@3"
         },
         {
           "command": "selfReview.finish",
           "when": "view == selfReview.files && selfReview.active",
-          "group": "navigation@2"
+          "group": "navigation@4"
         },
         {
           "command": "selfReview.discard",
           "when": "view == selfReview.files && selfReview.active",
-          "group": "navigation@3"
+          "group": "navigation@5"
         },
         {
           "command": "selfReview.config",
           "when": "view == selfReview.files",
-          "group": "navigation@4"
+          "group": "navigation@6"
         }
       ],
       "scm/title": [
@@ -308,12 +337,24 @@
           "when": "false"
         },
         {
+          "command": "selfReview.openStop",
+          "when": "false"
+        },
+        {
           "command": "selfReview.saveEdit",
           "when": "false"
         },
         {
           "command": "selfReview.cancelEdit",
           "when": "false"
+        },
+        {
+          "command": "selfReview.guidePrevious",
+          "when": "selfReview.guided"
+        },
+        {
+          "command": "selfReview.guideNext",
+          "when": "selfReview.guided"
         }
       ],
       "comments/comment/title": [

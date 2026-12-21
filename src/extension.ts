@@ -5,7 +5,7 @@ import { join, relative, sep, basename, dirname } from 'node:path';
 import { Review } from './review';
 import { readGuide } from './guide';
 import { Images } from './images';
-import { UI, Display } from './ui';
+import { UI, Display, GuideOverviews } from './ui';
 import { capture, fence, linesOf, mapLine, pathOf, shift, verify } from './model';
 import { gitRef, gitlensRef, load, pin, sourceFor, resolveSource } from './source';
 import type { Side } from './source';
@@ -60,12 +60,15 @@ export async function activate(context: v.ExtensionContext) {
   };
   const controller = v.comments.createCommentController('selfReview', 'Self Review');
   const images = new Images(join(storage, 'attachments'));
-  const ui = new UI(reviews, controller, images);
+  const overviews = new GuideOverviews(reviews);
+  const ui = new UI(reviews, controller, images, overviews);
   const register = (...items: v.Disposable[]) => context.subscriptions.push(...items);
   register(
     ui,
     controller,
     images.register(),
+    overviews,
+    v.workspace.registerTextDocumentContentProvider('self-review-guide', overviews),
     v.workspace.registerTextDocumentContentProvider('self-review-empty', {
       provideTextDocumentContent: () => '',
     }),
@@ -388,6 +391,23 @@ export async function activate(context: v.ExtensionContext) {
       await v.commands.executeCommand('selfReview.files.focus');
   });
   command('open', (r: Review, t: Parameters<UI['open']>[1]) => ui.open(r, t));
+  command('openStop', (r: Review, stop: Parameters<UI['openStop']>[1]) => ui.openStop(r, stop));
+  for (const [name, direction] of [
+    ['guideNext', 1],
+    ['guidePrevious', -1],
+  ] as const)
+    command(name, async () => {
+      const guided = reviews.filter((r) => r.base && r.guide);
+      const r = guided.length === 1 ? guided[0] : await choose(undefined, true);
+      if (!r) return;
+      if (!r.guide) throw Error('Open a review guide first.');
+      const stop = r.guide.step(direction);
+      if (stop) await ui.openStop(r, stop);
+      else
+        void v.window.showInformationMessage(
+          'Self Review: This is the ' + (direction > 0 ? 'last' : 'first') + ' stop of the guide.',
+        );
+    });
   command('addLineComment', async () => {
     const editor = v.window.activeTextEditor;
     if (!editor) throw Error('Select a changed line in a Git diff.');
@@ -553,7 +573,7 @@ export async function activate(context: v.ExtensionContext) {
     const { guide, source } = await readGuide(file.fsPath, output);
     await r.startGuide(file.fsPath, guide, source);
     await v.commands.executeCommand('selfReview.files.focus');
-    const first = r.guide?.stops.find((stop) => stop.kind === 'slice');
+    const first = r.guide?.stops[0];
     if (first) await ui.openStop(r, first);
   });
   register(

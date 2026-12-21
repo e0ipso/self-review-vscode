@@ -408,6 +408,200 @@ it('orders guide stops and keeps checks by note occurrence across rebuilds', () 
   expect(session.isChecked(one.id)).toBe(false);
 });
 
+it('tracks the current guide stop and steps through the reading order', () => {
+  const guide: ReviewGuide = {
+    overview: 'Read me first',
+    groups: [
+      {
+        name: 'Core',
+        rationale: 'Start here',
+        slices: [{ path: 'a.ts', description: 'Top', newLines: { start: 1, end: 20 }, notes: [] }],
+      },
+      { name: 'Later', rationale: 'Then', slices: [{ path: 'a.ts', description: 'Rest', notes: [] }] },
+    ],
+  };
+  const session = new GuideSession({
+    path: '/repo/review.guide.xml',
+    guide,
+    source: committed,
+    files: [guideFile('a.ts', 10, 50)],
+  });
+  const [overview, first, second] = session.stops;
+
+  // Without a current stop, both directions start at the first stop.
+  expect(session.current).toBeUndefined();
+  expect(session.step(1)).toEqual(overview);
+  expect(session.step(-1)).toEqual(overview);
+
+  expect(session.visit(first)).toBe(true);
+  expect(session.current).toEqual(first);
+  expect(session.step(1)).toEqual(second);
+  expect(session.step(-1)).toEqual(overview);
+  session.visit(second);
+  expect(session.step(1)).toBeUndefined();
+
+  // A stop outside the reading order is refused.
+  expect(session.visit({ kind: 'slice', chapter: 9, slice: 0 })).toBe(false);
+  expect(session.current).toEqual(second);
+
+  // A refresh keeps a current stop that still exists and drops one that does not.
+  session.rebuild([guideFile('a.ts', 10, 50)]);
+  expect(session.current).toEqual(second);
+  session.rebuild([guideFile('a.ts', 10)]);
+  expect(session.current).toBeUndefined();
+
+  // Feedback goes to the slice that shows its line, else the file's first slice.
+  session.rebuild([guideFile('a.ts', 10, 50), guideFile('b.ts', 3)]);
+  expect(session.stopFor('a.ts', { side: 'new', start: 50 })).toEqual(second);
+  expect(session.stopFor('a.ts', { side: 'new', start: 10 })).toEqual(first);
+  expect(session.stopFor('a.ts', { side: 'new', start: 30 })).toEqual(first);
+  expect(session.stopFor('a.ts')).toEqual(first);
+  expect(session.stopFor('b.ts')).toEqual({ kind: 'slice', chapter: 2, slice: 0 });
+  expect(session.stopFor('c.ts')).toBeUndefined();
+
+  session.end();
+  expect(session.current).toBeUndefined();
+});
+
+/** Just enough of the vscode module to build the review tree. */
+function treeVscode() {
+  class TreeItem {
+    constructor(
+      public label: string,
+      public collapsibleState: number,
+    ) {}
+  }
+  class ThemeIcon {
+    static File = new ThemeIcon('file');
+    constructor(public id: string) {}
+  }
+  class EventEmitter {
+    event = () => ({ dispose() {} });
+    fire() {}
+    dispose() {}
+  }
+  const uri = (fields: Record<string, string>) => ({
+    ...fields,
+    with: (more: object) => ({ ...fields, ...more }),
+  });
+  let onCheck: (e: { items: [unknown, number][] }) => void = () => {};
+  const vscode = {
+    TreeItem,
+    ThemeIcon,
+    EventEmitter,
+    TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
+    TreeItemCheckboxState: { Unchecked: 0, Checked: 1 },
+    Uri: { file: (path: string) => uri({ scheme: 'file', path, fsPath: path }), from: uri },
+    window: {
+      createTreeView: () => ({
+        onDidChangeCheckboxState: (listener: typeof onCheck) => (onCheck = listener),
+        dispose() {},
+      }),
+    },
+  };
+  return { vscode, check: (item: unknown, state: number) => onCheck({ items: [[item, state]] }) };
+}
+type TreeNode = {
+  label: string;
+  description?: string;
+  tooltip?: string;
+  checkboxState?: number;
+  command?: { command: string; arguments: unknown[] };
+  children?: TreeNode[];
+};
+
+it('shows guided reviews as an overview, chapters and slices, and leaves other reviews as they were', async () => {
+  const { vscode, check } = treeVscode();
+  vi.resetModules();
+  vi.doMock('vscode', () => vscode);
+  try {
+    const { UI } = await import('../src/ui');
+    const note = (line: number, text: string, check?: string) => ({
+      line,
+      side: 'new' as const,
+      text,
+      check,
+    });
+    const guide: ReviewGuide = {
+      overview: '# Why',
+      groups: [
+        {
+          name: 'Core',
+          rationale: 'Start here',
+          slices: [
+            {
+              path: 'a.ts',
+              description: 'First change',
+              newLines: { start: 1, end: 20 },
+              notes: [note(10, 'Shown', 'Is it right?'), note(10, 'Plain')],
+            },
+            { path: 'bin.png', description: 'The icon', notes: [note(4, 'No line hosts me')] },
+          ],
+        },
+        { name: 'Later', rationale: 'Then', slices: [{ path: 'a.ts', description: 'Rest', notes: [] }] },
+      ],
+    };
+    const binary: DiffFile = { ...guideFile('bin.png'), isBinary: true };
+    const files = [guideFile('a.ts', 10, 50), binary, guideFile('c.ts', 3)];
+    const session = new GuideSession({ path: '/repo/g.xml', guide, source: committed, files });
+    const feedback = {
+      id: 'f1',
+      body: 'Look here',
+      category: 'bug',
+      filePath: 'a.ts',
+      lineRange: { side: 'new', start: 50, end: 50 },
+    } as Note;
+    const stub = (guided: boolean) =>
+      ({
+        root: '/repo',
+        base: 'HEAD',
+        files,
+        guide: guided ? session : undefined,
+        model: { notes: [feedback] },
+        file: (path: string) => files.find((f) => f.newPath === path),
+      }) as unknown as Review;
+    const reviews = [stub(true)];
+    const ui = new UI(reviews, {} as never, {} as never);
+    const tree = ui.getChildren() as unknown as TreeNode[];
+    expect(tree.map((n) => [n.label, n.description])).toEqual([
+      ['Overview', undefined],
+      ['Core', '0/1 · Start here'],
+      ['Later', 'Then'],
+      ['Everything else', ''],
+    ]);
+    expect(tree[0].command?.arguments[1]).toEqual({ kind: 'overview' });
+    const [core, later, rest] = tree.slice(1);
+    expect(core.tooltip).toBe('Start here');
+    expect(core.children!.map((n) => [n.label, n.description])).toEqual([
+      ['a.ts', 'First change'],
+      ['bin.png', 'The icon'],
+    ]);
+    // A note with a check gets a checkbox; a note no line can host gets a fallback entry.
+    const [checkItem] = core.children![0].children!;
+    expect([checkItem.label, checkItem.description, checkItem.checkboxState]).toEqual([
+      'Is it right?',
+      'L10',
+      0,
+    ]);
+    expect(core.children![1].children!.map((n) => [n.label, n.description])).toEqual([
+      ['No line hosts me', 'Line 4 (new) not shown'],
+    ]);
+    // Feedback sits under the slice that shows its line; the repeated path opens its own stop.
+    expect(later.children![0].children!.map((n) => n.label)).toEqual(['Look here']);
+    expect(later.children![0].command?.arguments[1]).toEqual({ kind: 'slice', chapter: 1, slice: 0 });
+    expect(rest.children!.map((n) => n.label)).toEqual(['c.ts']);
+
+    check(checkItem, 1);
+    expect(session.isChecked(session.chapters[0].slices[0].notes[0].id)).toBe(true);
+    expect((ui.getChildren() as unknown as TreeNode[])[1].description).toBe('1/1 · Start here');
+
+    reviews[0] = stub(false);
+    expect((ui.getChildren() as unknown as TreeNode[]).map((n) => n.label)).toEqual(['Changes (3)']);
+  } finally {
+    vi.doUnmock('vscode');
+  }
+});
+
 function guideXml(provenance: string) {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <guide xmlns="urn:self-review-guide:v2" ${provenance}>

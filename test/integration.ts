@@ -5,7 +5,7 @@ import { join, relative } from 'node:path';
 import { writeFileSync, readFileSync } from 'node:fs';
 
 import type { activate } from '../src/extension';
-import { uriFor } from '../src/ui';
+import { overviewUri, uriFor } from '../src/ui';
 import { Review } from '../src/review';
 import * as core from '@self-review/core';
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -405,6 +405,56 @@ export async function run() {
     await r.end();
     gitlens.dispose();
     changes.dispose();
+  }
+
+  // A guide opens its overview first, then steps through its slices in tree order.
+  writeFileSync(join(r.root, 'guided.ts'), 'one\ntwo\n');
+  git('add', 'guided.ts');
+  git('commit', '-qm', 'Guided base');
+  const guidedBase = git('rev-parse', 'HEAD');
+  writeFileSync(join(r.root, 'guided.ts'), 'one\nTWO\n');
+  git('commit', '-qam', 'Guided head');
+  const guidePath = join(r.root, 'review.guide.xml');
+  writeFileSync(
+    guidePath,
+    `<?xml version="1.0" encoding="UTF-8"?>
+<guide xmlns="urn:self-review-guide:v2" base-sha="${guidedBase}" head-sha="${git('rev-parse', 'HEAD')}">
+  <overview># Why it changed</overview>
+  <group name="Casing">
+    <rationale>Read the casing first.</rationale>
+    <slice path="guided.ts"><description>Uppercases the second line.</description>
+      <note line="2"><text>Shouting on purpose.</text><check>Is uppercase intended?</check></note>
+    </slice>
+  </group>
+</guide>`,
+  );
+  await v.commands.executeCommand('workbench.action.closeAllEditors');
+  await v.commands.executeCommand('selfReview.openGuide', v.Uri.file(guidePath));
+  await delay(1500);
+  assert.ok(r.guide, 'Guide session started');
+  try {
+    const activeTab = () => v.window.tabGroups.activeTabGroup.activeTab?.input;
+    const overviewTab = activeTab();
+    assert.ok(
+      overviewTab instanceof v.TabInputWebview && /markdown\.preview/.test(overviewTab.viewType),
+      'Overview opens in the Markdown preview',
+    );
+    assert.deepEqual(r.guide.current, { kind: 'overview' });
+    assert.equal((await v.workspace.openTextDocument(overviewUri(r))).getText(), '# Why it changed');
+    const labels = (api.ui.getChildren() ?? []).map((n) => String(n.label));
+    assert.deepEqual(labels.slice(0, 2), ['Overview', 'Casing']);
+    await v.commands.executeCommand('selfReview.guideNext');
+    await delay(1000);
+    const diffTab = activeTab();
+    assert.ok(diffTab instanceof v.TabInputTextDiff, 'Next stop opens a diff');
+    assert.equal(diffTab.modified.fsPath, join(r.root, 'guided.ts'));
+    assert.deepEqual(r.guide.current, { kind: 'slice', chapter: 0, slice: 0 });
+    await v.commands.executeCommand('selfReview.guidePrevious');
+    await delay(1000);
+    assert.deepEqual(r.guide.current, { kind: 'overview' });
+    console.log('Self Review guide navigation passed');
+  } finally {
+    await r.end();
   }
   console.log('Self Review integration passed', v.version);
 }

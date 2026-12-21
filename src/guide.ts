@@ -6,7 +6,8 @@ import {
   reconcileGuide,
 } from '@self-review/core';
 import type { GuideChapter, GuideChapterNote, GuideChapterSlice, GuideSource } from '@self-review/core';
-import type { DiffFile, ReviewGuide } from '@self-review/types';
+import type { DiffFile, DiffHunk, ReviewGuide } from '@self-review/types';
+import { pathOf } from './model';
 
 /** A guide source this extension can load: a pinned commit pair, or staged or working-tree changes. */
 export type LocalGuideSource = Extract<GuideSource, { kind: 'local-committed' | 'local-uncommitted' }>;
@@ -58,6 +59,13 @@ function sameStop(a: GuideStop, b: GuideStop) {
     : b.kind === 'slice' && a.chapter === b.chapter && a.slice === b.slice;
 }
 
+/** True when `hunk` shows 1-based `line` on `side`. */
+function shows(hunk: DiffHunk, side: 'old' | 'new', line: number) {
+  const [start, count] =
+    side === 'old' ? [hunk.oldStart, hunk.oldLines] : [hunk.newStart, hunk.newLines];
+  return start <= line && line < start + count;
+}
+
 function checkable(notes: readonly GuideChapterNote[]) {
   return notes.filter((note) => note.check !== undefined).map((note) => note.id);
 }
@@ -72,6 +80,8 @@ export class GuideSession {
   readonly source: LocalGuideSource;
   chapters: readonly GuideChapter[] = [];
   stops: readonly GuideStop[] = [];
+  /** The stop the reviewer opened last. Next and previous step from it. */
+  current?: GuideStop;
   private checkableIds = new Set<string>();
   private checked = new Set<string>();
   private listeners = new Set<() => void>();
@@ -87,6 +97,7 @@ export class GuideSession {
   rebuild(files: DiffFile[]) {
     this.partition(files);
     for (const id of this.checked) if (!this.checkableIds.has(id)) this.checked.delete(id);
+    if (this.current && this.indexOf(this.current) < 0) this.current = undefined;
     this.fire();
   }
 
@@ -94,6 +105,7 @@ export class GuideSession {
   end() {
     this.chapters = [];
     this.stops = [];
+    this.current = undefined;
     this.checkableIds.clear();
     this.checked.clear();
     this.fire();
@@ -125,6 +137,41 @@ export class GuideSession {
     return index < 1 ? undefined : this.stops[index - 1];
   }
 
+  /** Makes `stop` the current stop. Returns false and changes nothing for a stop outside the reading order. */
+  visit(stop: GuideStop) {
+    const index = this.indexOf(stop);
+    if (index < 0) return false;
+    this.current = this.stops[index];
+    return true;
+  }
+
+  /** The stop after (1) or before (-1) the current one, or the first stop when none is current. */
+  step(direction: 1 | -1): GuideStop | undefined {
+    return this.current
+      ? direction > 0
+        ? this.next(this.current)
+        : this.previous(this.current)
+      : this.stops[0];
+  }
+
+  /**
+   * The slice stop that holds feedback on `path`: the first slice showing `line`
+   * on its side, else the first slice of the file. Undefined when no slice shows the file.
+   */
+  stopFor(path: string, line?: { side: 'old' | 'new'; start: number }): GuideStop | undefined {
+    const stops = this.stops.filter((stop): stop is Extract<GuideStop, { kind: 'slice' }> => {
+      const file = this.slice(stop)?.file;
+      return !!file && pathOf(file) === path;
+    });
+    const owner =
+      line &&
+      stops.find((stop) => {
+        const slice = this.slice(stop)!;
+        return slice.hunkIndexes.some((i) => shows(slice.file.hunks[i], line.side, line.start));
+      });
+    return owner ?? stops[0];
+  }
+
   isCheckable(id: string) {
     return this.checkableIds.has(id);
   }
@@ -153,10 +200,7 @@ export class GuideSession {
   }
 
   private partition(files: DiffFile[]) {
-    const groups = reconcileGuide(
-      this.guide,
-      files.map((file) => file.newPath || file.oldPath),
-    );
+    const groups = reconcileGuide(this.guide, files.map(pathOf));
     this.chapters = partitionGuideChapters(files, groups);
     const slices = this.chapters.flatMap((chapter, c) =>
       chapter.slices.map((s, i) => ({ kind: 'slice' as const, chapter: c, slice: i, notes: s.notes })),
