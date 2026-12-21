@@ -580,7 +580,7 @@ export async function activate(context: v.ExtensionContext) {
     if (!r) return;
     const output = core.resolveOutputTarget(null, r.loaded, r.root).path;
     const { guide, source } = await readGuide(file.fsPath, output);
-    await r.startGuide(file.fsPath, guide, source);
+    await r.startGuide(file.fsPath, guide, source, reviews);
     await v.commands.executeCommand('selfReview.files.focus');
     const first = r.guide?.stops[0];
     if (first) await ui.openStop(r, first);

@@ -35,6 +35,92 @@ export async function readGuide(path: string, outputPath: string) {
   return { guide, source };
 }
 
+/** A line that opens a fence: up to three spaces, then three or more backticks or tildes. */
+const FENCE = /^( {0,3})(`{3,}|~{3,})/;
+/** Outside code: a backslash escape, a backtick run, an image, raw HTML, math or a `:::` container. */
+const INLINE = /\\[!-/:-@[-`{-~]|`+|!\[|[<$]|:{3,}/g;
+
+/** The longest run of `char` in `lines`. */
+function longestRun(lines: string[], char: string) {
+  let longest = 0;
+  for (const line of lines)
+    for (const [run] of line.matchAll(char === '`' ? /`+/g : /~+/g))
+      longest = Math.max(longest, run.length);
+  return longest;
+}
+
+/**
+ * Escapes images, raw HTML, math, containers and unpaired backticks in one line
+ * outside fenced code. Inline code that pairs within the line stays as written,
+ * unless it holds a `|`: a table splits its cells there, even inside backticks.
+ */
+function inertLine(line: string) {
+  // Backtick runs by length. Pairing only moves forward, so each list is read once.
+  const runs = new Map<number, { starts: number[]; next: number }>();
+  for (const { 0: run, index } of line.matchAll(/`+/g)) {
+    const entry = runs.get(run.length) ?? { starts: [], next: 0 };
+    entry.starts.push(index);
+    runs.set(run.length, entry);
+  }
+  /** The start of the first run of exactly `length` backticks at or after `from`, or -1. */
+  const closing = (length: number, from: number) => {
+    const entry = runs.get(length);
+    if (!entry) return -1;
+    while (entry.starts[entry.next] < from) entry.next++;
+    return entry.starts[entry.next] ?? -1;
+  };
+  const tokens = new RegExp(INLINE);
+  let out = '',
+    last = 0;
+  for (let match; (match = tokens.exec(line)); last = tokens.lastIndex) {
+    let [token] = match;
+    if (token[0] === '`') {
+      const end = closing(token.length, match.index + token.length);
+      const code = end < 0 ? '|' : line.slice(match.index, end + token.length);
+      if (code.includes('|')) token = '\\`'.repeat(token.length);
+      else tokens.lastIndex = match.index + (token = code).length;
+    } else if (token[0] !== '\\') token = '\\' + token;
+    out += line.slice(last, match.index) + token;
+  }
+  return out + line.slice(last);
+}
+
+/**
+ * Makes untrusted Markdown load nothing in the Markdown preview, whose default
+ * security still loads HTTPS images. Outside code it escapes images (`![`), raw
+ * HTML (`<`), math (`$`) and `:::` containers. Fenced and inline code keep their
+ * text. A fence loses its info string, so that no preview plugin, such as the
+ * built-in Mermaid support, renders it: diagrams stay readable as source.
+ *
+ * The preview must find code exactly where this function leaves it. So each fenced
+ * block is written again at column 0, after a blank line, with a fence that none of
+ * its lines can close, and backticks that do not pair are escaped. Front matter,
+ * math blocks and containers, which could end inside such a block, cannot start.
+ */
+export function inertMarkdown(text: string) {
+  const lines = text.split(/\r\n|\r|\n/);
+  const out: string[] = [];
+  for (let i = 0; i < lines.length;) {
+    const open = FENCE.exec(lines[i++]);
+    if (!open) {
+      out.push(inertLine(lines[i - 1]));
+      continue;
+    }
+    const [, indent, fence] = open;
+    const closer = new RegExp(`^ {0,3}${fence[0]}{${fence.length},}[ \t]*$`);
+    // The opening fence's indentation comes off each line, as the preview does.
+    const strip = new RegExp(`^ {0,${indent.length}}`);
+    const body: string[] = [];
+    while (i < lines.length && !closer.test(lines[i])) body.push(lines[i++].replace(strip, ''));
+    i++;
+    const mark = fence[0].repeat(Math.max(fence.length, longestRun(body, fence[0]) + 1));
+    if (out.length && out[out.length - 1].trim()) out.push('');
+    out.push(mark, ...body, mark);
+  }
+  if (out[0].startsWith('---')) out[0] = '\\' + out[0];
+  return out.join('\n');
+}
+
 /** One step of the reading order. Slice stops index into `GuideSession.chapters`. */
 export type GuideStop = { kind: 'overview' } | { kind: 'slice'; chapter: number; slice: number };
 
@@ -68,6 +154,46 @@ function shows(hunk: DiffHunk, side: 'old' | 'new', line: number) {
 
 function checkable(notes: readonly GuideChapterNote[]) {
   return notes.filter((note) => note.check !== undefined).map((note) => note.id);
+}
+
+/**
+ * Core's chapters, with groups numbered by their place in the guide. reconcileGuide
+ * drops groups without a file in the diff, and core numbers chapters and note IDs
+ * (`${groupIndex}:…`) by the groups left. Without this, a refresh that drops an earlier
+ * group would give the notes after it new IDs and lose their checks.
+ */
+function guideChapters(guide: ReviewGuide, files: DiffFile[]): GuideChapter[] {
+  const paths = files.map(pathOf);
+  const kept = guide.groups.flatMap((group, i) =>
+    reconcileGuide({ groups: [group] }, paths).some((g) => !g.implicit) ? [i] : [],
+  );
+  const place = (index?: number) => (index === undefined ? undefined : kept[index]);
+  return partitionGuideChapters(files, reconcileGuide(guide, paths)).map((chapter) => ({
+    ...chapter,
+    groupIndex: chapter.implicit ? chapter.groupIndex : place(chapter.groupIndex),
+    slices: chapter.slices.map((slice) => ({
+      ...slice,
+      notes: slice.notes.map((note) => ({
+        ...note,
+        id: note.id.replace(/^\d+/, (index) => String(place(Number(index)))),
+      })),
+    })),
+  }));
+}
+
+/** Names each slice of `chapter` by its guide group, path, description and repeat. */
+function sliceKeys(chapter: GuideChapter) {
+  const seen = new Map<string, number>();
+  return chapter.slices.map((slice) => {
+    const name = JSON.stringify([
+      chapter.implicit ? null : chapter.groupIndex,
+      pathOf(slice.file),
+      slice.description,
+    ]);
+    const repeat = seen.get(name) ?? 0;
+    seen.set(name, repeat + 1);
+    return name + '#' + repeat;
+  });
 }
 
 /** A 1-based line on one side of a diff. The old side is the left editor, the new side the right. */
@@ -141,6 +267,8 @@ export class GuideSession {
   stops: readonly GuideStop[] = [];
   /** The stop the reviewer opened last. Next and previous step from it. */
   current?: GuideStop;
+  /** A name for each stop that survives rebuilds; see `keyOf`. */
+  private keys: string[] = [];
   private checkableIds = new Set<string>();
   private checked = new Set<string>();
   private listeners = new Set<() => void>();
@@ -152,11 +280,15 @@ export class GuideSession {
     this.partition(init.files);
   }
 
-  /** Recomputes chapters for a reloaded diff. Keeps checks whose notes still exist. */
+  /**
+   * Recomputes chapters for a reloaded diff. Keeps the checks whose notes, and the
+   * current stop whose slice, still exist.
+   */
   rebuild(files: DiffFile[]) {
+    const current = this.current && this.keyOf(this.current);
     this.partition(files);
     for (const id of this.checked) if (!this.checkableIds.has(id)) this.checked.delete(id);
-    if (this.current && this.indexOf(this.current) < 0) this.current = undefined;
+    this.current = current === undefined ? undefined : this.find(current);
     this.fire();
   }
 
@@ -164,6 +296,7 @@ export class GuideSession {
   end() {
     this.chapters = [];
     this.stops = [];
+    this.keys = [];
     this.current = undefined;
     this.checkableIds.clear();
     this.checked.clear();
@@ -184,6 +317,21 @@ export class GuideSession {
   /** Position of `stop` in the reading order, or -1. */
   indexOf(stop: GuideStop) {
     return this.stops.findIndex((s) => sameStop(s, stop));
+  }
+
+  /**
+   * Names `stop` so that it can be found after a rebuild moves it: the overview, or
+   * a slice by its guide group (or the implicit chapter), path, description and repeat.
+   * Undefined for a stop outside the reading order.
+   */
+  keyOf(stop: GuideStop): string | undefined {
+    return this.keys[this.indexOf(stop)];
+  }
+
+  /** The stop that `key` names in the current reading order, if its slice still exists. */
+  find(key: string): GuideStop | undefined {
+    const index = this.keys.indexOf(key);
+    return index < 0 ? undefined : this.stops[index];
   }
 
   next(stop: GuideStop): GuideStop | undefined {
@@ -259,16 +407,18 @@ export class GuideSession {
   }
 
   private partition(files: DiffFile[]) {
-    const groups = reconcileGuide(this.guide, files.map(pathOf));
-    this.chapters = partitionGuideChapters(files, groups);
-    const slices = this.chapters.flatMap((chapter, c) =>
-      chapter.slices.map((s, i) => ({ kind: 'slice' as const, chapter: c, slice: i, notes: s.notes })),
-    );
+    this.chapters = guideChapters(this.guide, files);
+    const overview = this.guide.overview === undefined ? [] : [{ kind: 'overview' as const }];
     this.stops = [
-      ...(this.guide.overview === undefined ? [] : [{ kind: 'overview' as const }]),
-      ...slices.map(({ kind, chapter, slice }) => ({ kind, chapter, slice })),
+      ...overview,
+      ...this.chapters.flatMap((chapter, c) =>
+        chapter.slices.map((_, i) => ({ kind: 'slice' as const, chapter: c, slice: i })),
+      ),
     ];
-    this.checkableIds = new Set(slices.flatMap((s) => checkable(s.notes)));
+    this.keys = [...overview.map(() => 'overview'), ...this.chapters.flatMap(sliceKeys)];
+    this.checkableIds = new Set(
+      this.chapters.flatMap((c) => c.slices.flatMap((s) => checkable(s.notes))),
+    );
   }
 
   private fire() {

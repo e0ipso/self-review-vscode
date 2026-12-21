@@ -48,8 +48,10 @@ Limits:
 
 - It opens version 2 guides for local changes: a commit pair, staged changes, or working-tree changes. It refuses guides for pull request or merge request snapshots.
 - Notes on deleted lines show only in side-by-side diffs. In an inline diff (`diffEditor.renderSideBySide` is off), Self Review shows a message once and hides those notes.
-- Only one review can run at a time. An active review, or a saved draft you have not restored, blocks opening a guide. Finish or discard it first.
-- For a working-tree guide, the notes and markers can also show in a plain editor of the same file while the slice is open.
+- Only one review can run at a time. An active review in any repository of the workspace, or a saved draft you have not restored, blocks opening a guide. Finish or discard it first.
+- Notes and markers show while the slice's diff is the front tab of its editor group. They hide while another tab is in front and come back with the diff. For a working-tree guide, they also show in other editors of the same file while the diff is in front.
+- The overview preview loads nothing from the guide. Images, HTML and math show as text, and code blocks, diagrams included, show as source.
+- Finish never writes the review over the guide file. If `output-file` points at the guide, Finish stops and keeps your comments.
 - The setting `selfReview.desktopPath` no longer exists. Remove it from your settings.
 
 ## Tips

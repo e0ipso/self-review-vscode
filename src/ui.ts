@@ -3,6 +3,7 @@ import { join, basename } from 'node:path';
 import type { DiffFile, Reply } from '@self-review/types';
 import { fence, Note, pathOf } from './model';
 import type { GuideChapterNote } from '@self-review/core';
+import { inertMarkdown } from './guide';
 import type { GuideSession, GuideStop } from './guide';
 import type { Images } from './images';
 import type { Review } from './review';
@@ -32,14 +33,14 @@ type Node = v.TreeItem & { children?: Node[]; check?: { guide: GuideSession; id:
 /** The read-only Markdown document that shows a guide overview. */
 export const overviewUri = (r: Review) =>
   v.Uri.from({ scheme: 'self-review-guide', path: join(r.root, 'Guide overview.md') });
-/** Serves guide overviews as plain text. The Markdown preview keeps its default security for them. */
+/** Serves guide overviews for the Markdown preview, made inert so that they load nothing. */
 export class GuideOverviews implements v.TextDocumentContentProvider {
   private changed = new v.EventEmitter<v.Uri>();
   onDidChange = this.changed.event;
   constructor(private reviews: Review[]) {}
   provideTextDocumentContent(uri: v.Uri) {
     const r = this.reviews.find((r) => r.guide && overviewUri(r).toString() === uri.toString());
-    return r?.guide?.guide.overview ?? '';
+    return inertMarkdown(r?.guide?.guide.overview ?? '');
   }
   /** Tells VS Code to read the overview again, for example after another guide opens. */
   refresh(r: Review) {

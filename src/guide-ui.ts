@@ -1,7 +1,7 @@
 import * as v from 'vscode';
 import type { GuideChapterNote } from '@self-review/core';
 import { layoutSlice } from './guide';
-import type { GuideLine, GuideSession, GuideStop, SliceLayout } from './guide';
+import type { GuideLine, GuideSession, SliceLayout } from './guide';
 import type { Review } from './review';
 import { sides } from './ui';
 import type { StopOpened } from './ui';
@@ -29,16 +29,19 @@ function comment(session: GuideSession, note: GuideChapterNote): GuideComment {
   };
 }
 
-/** The slice on screen. `uris` are its left (old) and right (new) diff sides. */
+/** The open slice. `uris` are its left (old) and right (new) diff sides. */
 interface OpenSlice {
   review: Review;
   session: GuideSession;
-  stop: GuideStop;
+  /** The slice's `GuideSession.keyOf` name, which a refresh keeps. */
+  key: string;
   uris: v.Uri[];
   layout: SliceLayout;
   decoration: v.TextEditorDecorationType;
   /** Where the cursor goes once an editor shows that side. */
   focus?: GuideLine;
+  /** True while the slice's diff is the active tab of a group, so its threads and decorations show. */
+  shown: boolean;
   stopListening: () => void;
 }
 
@@ -49,10 +52,11 @@ const lines = (start: number, end = start) => new v.Range(start - 1, 0, end - 1,
 /**
  * Shows the open guide slice in its full-file diff: decorations on the hunks
  * it owns, its first owned hunk (or a chosen note) in view, and its notes as
- * read-only threads under a controller of their own. One slice shows at a
- * time. Its threads and decorations go when another stop opens, its diff
- * closes or the guide ends. Reviewer threads belong to the `selfReview`
- * controller, which this class never touches.
+ * read-only threads under a controller of their own. One slice is open at a
+ * time. Its threads and decorations show only while its diff is the active tab
+ * of a group, because VS Code shows threads in every editor of their URI. They
+ * go when another stop opens, its diff closes or the guide ends. Reviewer
+ * threads belong to the `selfReview` controller, which this class never touches.
  */
 export class GuideNotes implements v.Disposable {
   /** No commenting range provider: nobody can start a thread here. */
@@ -67,9 +71,8 @@ export class GuideNotes implements v.Disposable {
     this.subscriptions = [
       opened((e) => this.show(e)),
       v.window.onDidChangeVisibleTextEditors(() => this.paint()),
-      v.window.tabGroups.onDidChangeTabs(() => {
-        if (this.open && !this.inTab(this.open)) this.clear();
-      }),
+      v.window.tabGroups.onDidChangeTabs(() => this.sync()),
+      v.window.tabGroups.onDidChangeTabGroups(() => this.sync()),
     ];
   }
 
@@ -77,14 +80,15 @@ export class GuideNotes implements v.Disposable {
   show({ review, stop, note }: StopOpened) {
     this.clear();
     const session = review.guide,
-      slice = session?.slice(stop);
-    if (!session || !slice) return;
+      slice = session?.slice(stop),
+      key = session?.keyOf(stop);
+    if (!session || !slice || key === undefined) return;
     const layout = layoutSlice(slice);
     const target = layout.notes.find((g) => g.notes.some((n) => n.id === note)) ?? layout.first;
     this.open = {
       review,
       session,
-      stop,
+      key,
       uris: sides(review, slice.file),
       layout,
       decoration: v.window.createTextEditorDecorationType({
@@ -96,10 +100,10 @@ export class GuideNotes implements v.Disposable {
         overviewRulerLane: v.OverviewRulerLane.Left,
       }),
       focus: target && { side: target.side, line: target.line },
+      shown: false,
       stopListening: session.onDidChange(() => this.refresh()),
     };
-    this.render();
-    this.paint();
+    this.toggle(this.tabs(this.open).some((tab) => tab.isActive));
     // VS Code hides the left side of an inline diff, and its threads with it.
     if (
       layout.notes.some((g) => g.side === 'old') &&
@@ -133,7 +137,8 @@ export class GuideNotes implements v.Disposable {
   private refresh() {
     const open = this.open;
     if (!open) return;
-    const slice = open.review.guide === open.session ? open.session.slice(open.stop) : undefined;
+    const stop = open.review.guide === open.session ? open.session.find(open.key) : undefined;
+    const slice = stop && open.session.slice(stop);
     const same = (uris: v.Uri[]) => uris.every((u, i) => u.toString() === open.uris[i].toString());
     if (!slice || !same(sides(open.review, slice.file))) return this.clear();
     open.layout = layoutSlice(slice);
@@ -141,11 +146,33 @@ export class GuideNotes implements v.Disposable {
     this.paint();
   }
 
-  /** Creates, updates and disposes threads so that each note line of the slice has one. */
+  /** Follows the slice's diff tabs: hidden while none is in front, cleared once none is open. */
+  private sync() {
+    if (!this.open) return;
+    const tabs = this.tabs(this.open);
+    if (tabs.length) this.toggle(tabs.some((tab) => tab.isActive));
+    else this.clear();
+  }
+
+  /** Shows or hides the open slice's threads and decorations, keeping the slice. */
+  private toggle(show: boolean) {
+    const open = this.open!;
+    if (show !== open.shown) {
+      open.shown = show;
+      this.render();
+      if (!show)
+        for (const editor of v.window.visibleTextEditors)
+          if (open.uris.some((u) => u.toString() === editor.document.uri.toString()))
+            editor.setDecorations(open.decoration, []);
+    }
+    this.paint();
+  }
+
+  /** Creates, updates and disposes threads so that each note line of the shown slice has one. */
   private render() {
-    const { session, layout, uris } = this.open!;
+    const { session, layout, uris, shown } = this.open!;
     const alive = new Set<string>();
-    for (const group of layout.notes) {
+    for (const group of shown ? layout.notes : []) {
       const uri = uris[group.side === 'old' ? 0 : 1],
         range = lines(group.line);
       const key = uri.toString() + '#' + range.start.line;
@@ -167,10 +194,10 @@ export class GuideNotes implements v.Disposable {
       }
   }
 
-  /** Decorates visible editors of the slice and moves to the pending focus. */
+  /** Decorates visible editors of the shown slice and moves to the pending focus. */
   private paint() {
     const open = this.open;
-    if (!open) return;
+    if (!open?.shown) return;
     let focused = false;
     for (const editor of v.window.visibleTextEditors) {
       const index = open.uris.findIndex((u) => u.toString() === editor.document.uri.toString());
@@ -189,10 +216,10 @@ export class GuideNotes implements v.Disposable {
     if (focused) open.focus = undefined;
   }
 
-  /** True while a tab shows the slice's diff. */
-  private inTab({ uris: [left, right] }: OpenSlice) {
-    return v.window.tabGroups.all.some((group) =>
-      group.tabs.some(
+  /** The tabs that show the slice's diff. */
+  private tabs({ uris: [left, right] }: OpenSlice) {
+    return v.window.tabGroups.all.flatMap((group) =>
+      group.tabs.filter(
         ({ input }) =>
           input instanceof v.TabInputTextDiff &&
           input.original.toString() === left.toString() &&

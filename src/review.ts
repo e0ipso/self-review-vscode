@@ -24,6 +24,12 @@ function settle<T>(loading: Promise<T>, signal: AbortSignal) {
   );
 }
 
+/** True when both paths name one existing file, also through links. */
+async function sameFile(a: string, b: string) {
+  const [x, y] = await Promise.all([a, b].map((path) => fs.stat(path).catch(() => undefined)));
+  return !!x && !!y && x.dev === y.dev && x.ino === y.ino;
+}
+
 function metadata(notes: Note[]) {
   return notes.map(({ anchor, stale, outcome }) => ({ anchor, stale, outcome }));
 }
@@ -198,18 +204,27 @@ export class Review {
     await this.commit(result, signal, guide);
   }
   /**
-   * Starts a review of the diff a guide pins. Refuses while a review or a saved
-   * draft exists, and changes nothing when loading fails.
+   * Starts a review of the diff a guide pins. Refuses while a review is active in
+   * this or any of the `workspace` repositories, or while this one has a saved
+   * draft. Changes nothing when loading fails.
    */
-  async startGuide(path: string, guide: ReviewGuide, source: LocalGuideSource) {
-    const name = basename(this.root);
-    if (this.base)
-      throw Error(
-        `A review is in progress in ${name}. Finish or discard it (Self Review: Finish Review or Discard Review), then open the guide again.`,
-      );
+  async startGuide(
+    path: string,
+    guide: ReviewGuide,
+    source: LocalGuideSource,
+    workspace: readonly Review[] = [],
+  ) {
+    const idle = () => {
+      const active = [this, ...workspace].find((r) => r.base);
+      if (active)
+        throw Error(
+          `A review is in progress in ${basename(active.root)}. Finish or discard it (Self Review: Finish Review or Discard Review), then open the guide again.`,
+        );
+    };
+    idle();
     if (this.draft.exists)
       throw Error(
-        `A saved review for ${name} is waiting. Restore it with Self Review: Start Review, then finish or discard it before opening a guide.`,
+        `A saved review for ${basename(this.root)} is waiting. Restore it with Self Review: Start Review, then finish or discard it before opening a guide.`,
       );
     const signal = this.restart(),
       request = { path, guide, source };
@@ -217,6 +232,8 @@ export class Review {
       if (signal.aborted) throw Error('Opening the guide was cancelled because another review started.');
       throw e;
     });
+    // A review can start in another repository while the guide loads.
+    idle();
     await this.commit(result, signal, new GuideSession({ ...request, files: result.files }));
   }
   private async commit(result: Loaded, signal: AbortSignal, guide?: GuideSession) {
@@ -291,6 +308,11 @@ export class Review {
   }
   async publish() {
     const target = core.resolveOutputTarget(null, this.loaded, this.root);
+    // The output setting can change during a guided review. Never write over the guide.
+    if (this.guide && (await sameFile(target.path, this.guide.path)))
+      throw Error(
+        `Refusing to write the review to ${target.path}: it is the guide file. Set another output-file in the Self Review configuration, then finish again.`,
+      );
     const options = core.publishOptionsFor(target, this.session.attachmentOrigins);
     const issue = core.inspectOutputPath(target.path, options);
     if (issue) throw issue;

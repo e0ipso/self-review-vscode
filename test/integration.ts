@@ -6,11 +6,18 @@ import { createHash } from 'node:crypto';
 import { writeFileSync, readFileSync, rmSync } from 'node:fs';
 
 import type { activate } from '../src/extension';
-import { overviewUri, uriFor } from '../src/ui';
+import { overviewUri, sides, uriFor } from '../src/ui';
 import { Review } from '../src/review';
+import { inertMarkdown } from '../src/guide';
+import type { GuideStop } from '../src/guide';
 import { pathOf } from '../src/model';
 import * as core from '@self-review/core';
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Waits until `ready` holds, checking every 25 ms, and fails with `label` after `timeoutMs`. */
+async function until(ready: () => unknown, timeoutMs: number, label: string) {
+  for (const end = Date.now() + timeoutMs; !(await ready()); await delay(25))
+    if (Date.now() > end) assert.fail('Timed out: ' + label);
+}
 export async function run() {
   const ext = v.extensions.getExtension('e0ipso.self-review-vscode')!;
   const api: NonNullable<Awaited<ReturnType<typeof activate>>> = await ext.activate();
@@ -416,10 +423,28 @@ export async function run() {
   const blob = (sha: string, path: string) =>
     execFileSync('git', ['show', sha + ':' + path], { cwd: r.root, encoding: 'utf8' });
   const activeTab = () => v.window.tabGroups.activeTabGroup.activeTab?.input;
-  const openGuide = async (path: string) => {
+  const inPreview = () => {
+    const tab = activeTab();
+    return tab instanceof v.TabInputWebview && /markdown\.preview/.test(tab.viewType);
+  };
+  /** True when the active tab shows `stop`: the overview preview, or the slice's diff. */
+  const showing = (stop: GuideStop) => {
+    const tab = activeTab(),
+      slice = r.guide?.slice(stop);
+    if (stop.kind === 'overview') return inPreview();
+    if (!slice || !(tab instanceof v.TabInputTextDiff)) return false;
+    const [left, right] = sides(r, slice.file);
+    return tab.original.toString() === left.toString() && tab.modified.toString() === right.toString();
+  };
+  /** Runs a guide command, then waits until the active tab shows the current stop. */
+  const go = async (command: string, ...args: unknown[]) => {
+    await v.commands.executeCommand('selfReview.' + command, ...args);
+    await until(() => r.guide?.current && showing(r.guide.current), 10_000, command + ' shows its stop');
+  };
+  const openGuide = async (path: string, ready: () => unknown, label: string) => {
     await v.commands.executeCommand('workbench.action.closeAllEditors');
     await v.commands.executeCommand('selfReview.openGuide', v.Uri.file(path));
-    await delay(1500);
+    await until(ready, 10_000, label);
   };
   try {
     // A pinned commit pair: two distant changes in one file, a hunk no slice
@@ -452,7 +477,14 @@ export async function run() {
       guidePath,
       `<?xml version="1.0" encoding="UTF-8"?>
 <guide xmlns="urn:self-review-guide:v2" base-sha="${guidedBase}" head-sha="${guidedHead}">
-  <overview># Why it changed</overview>
+  <overview># Why it changed
+
+![chart](https://example.invalid/chart.png) &lt;img src="https://example.invalid/pixel.png"&gt;
+
+\`\`\`mermaid
+graph TD
+  A["&lt;b&gt;kept&lt;/b&gt;"] --> B
+\`\`\`</overview>
   <group name="Casing">
     <rationale>Read the casing first.</rationale>
     <slice path="guided.ts" new-start="1" new-end="10"><description>Uppercases the second line.</description>
@@ -486,7 +518,7 @@ export async function run() {
       'Nothing imports it now.',
     ];
     const guideBytes = readFileSync(guidePath);
-    await openGuide(guidePath);
+    await openGuide(guidePath, inPreview, 'Overview opens in the Markdown preview');
     assert.ok(r.guide, 'Guide session started');
     assert.deepEqual([r.base, r.right], [guidedBase, guidedHead], 'The guide pins its commit pair');
     const overviewTab = activeTab();
@@ -495,7 +527,45 @@ export async function run() {
       'Overview opens in the Markdown preview',
     );
     assert.deepEqual(r.guide.current, { kind: 'overview' });
-    assert.equal((await v.workspace.openTextDocument(overviewUri(r))).getText(), '# Why it changed');
+    // The overview loads nothing in the preview. The diagram stays readable as source.
+    const overview = (await v.workspace.openTextDocument(overviewUri(r))).getText();
+    assert.equal(
+      overview,
+      '# Why it changed\n\n\\![chart](https://example.invalid/chart.png) \\<img src="https://example.invalid/pixel.png">\n\n' +
+        '```\ngraph TD\n  A["<b>kept</b>"] --> B\n```',
+    );
+    const render = (text: string) => v.commands.executeCommand<string>('markdown.api.render', text);
+    // Tags and attributes that load a resource, and a diagram Mermaid would render (it loads `img:` shapes).
+    const loads = (html: string) =>
+      /<(img|iframe|frame|video|audio|source|picture|link|style|script|object|embed|image)\b|<[^>]*\s(src|srcset|poster)\s*=|class="mermaid"/i.test(
+        html,
+      );
+    const html = await render(overview);
+    assert.ok(!loads(html), html);
+    assert.ok(html.includes('&lt;b&gt;kept&lt;/b&gt;'), html);
+    assert.ok(
+      loads(await render('![chart](https://example.invalid/chart.png)')),
+      'The preview loads images',
+    );
+    // Code ends where the preview ends it, whatever the guide's Markdown does around it.
+    for (const text of [
+      '  ```\ncode\n```\n![y](https://example.invalid/y.png)\n```',
+      'a ` b\n`<img src=https://example.invalid/i.png>` c',
+      '\\`` <img src=https://example.invalid/e.png>',
+      '| a | b |\n| - | - |\n| `x | <img src=https://example.invalid/t.png>` | y |',
+      '```js`\n![x](https://example.invalid/x.png)\n```',
+      '---\n```\n---\n![x](https://example.invalid/x.png)\n```',
+      '$$\n```\n$$\n![x](https://example.invalid/x.png)\n```',
+      '$`$<img src=https://example.invalid/m.png>`',
+      '| a |\n| - |\n| c |\n```\n![x](https://example.invalid/x.png)\n```',
+      '```mermaid\nflowchart TD\n  A@{ img: "https://example.invalid/a.png" }\n```',
+      '::: mermaid\nflowchart TD\n  A@{ img: "https://example.invalid/a.png" }\n:::',
+      '- ::: mermaid\n```\n:::\n![x](https://example.invalid/x.png)\n```',
+      '<iframe src="https://example.invalid"></iframe><video src=x><link rel=stylesheet href=x><style>@import "x"</style>',
+    ]) {
+      const inert = await render(inertMarkdown(text));
+      assert.ok(!loads(inert), text + '\n' + inert);
+    }
 
     // Reading order: the overview, the chapters, then Everything else with the
     // unclaimed hunk of guided.ts and the unlisted file.
@@ -522,8 +592,7 @@ export async function run() {
     const labels = (api.ui.getChildren() ?? []).map((n) => String(n.label));
     assert.deepEqual(labels, ['Overview', 'Casing', 'Tail', 'Removal', 'Everything else']);
 
-    await v.commands.executeCommand('selfReview.guideNext');
-    await delay(1000);
+    await go('guideNext');
     const diffTab = activeTab();
     assert.ok(diffTab instanceof v.TabInputTextDiff, 'Next stop opens a diff');
     assert.deepEqual(r.guide.current, { kind: 'slice', chapter: 0, slice: 0 });
@@ -577,7 +646,7 @@ export async function run() {
           e.document.uri.toString() === diffTab.modified.toString() &&
           e.visibleRanges.some((range) => range.start.line <= line && line <= range.end.line),
       );
-    assert.ok(inView(0), 'The first slice opens at its first owned hunk');
+    await until(() => inView(0), 10_000, 'The first slice opens at its first owned hunk');
     shot('guide-first');
 
     // Of two checks at one line, only the toggled one changes. The note action
@@ -616,15 +685,14 @@ export async function run() {
     await v.commands.executeCommand('selfReview.guideCheck', first[0].comments[0]);
 
     // The next slice of the same file moves focus and replaces the guide threads.
-    await v.commands.executeCommand('selfReview.guideNext');
-    await delay(1000);
+    await go('guideNext');
     assert.deepEqual(r.guide.current, { kind: 'slice', chapter: 1, slice: 0 });
     assert.deepEqual(placed(), [['right', 99, ['The tail changes too.']]]);
     assert.ok(
       first.every((t) => disposed.has(t)),
       'Threads of the previous slice are disposed',
     );
-    assert.ok(inView(96), 'The tail slice reveals its hunk');
+    await until(() => inView(96), 10_000, 'The tail slice reveals its hunk');
     shot('guide-tail');
 
     // Reviewer feedback in a guide diff keeps its own threads while guide threads come and go.
@@ -636,8 +704,7 @@ export async function run() {
     reviewer.forEach(spy);
 
     // The deleted file shows its base blob on the left and nothing on the right.
-    await v.commands.executeCommand('selfReview.guideNext');
-    await delay(1000);
+    await go('guideNext');
     assert.deepEqual(r.guide.current, { kind: 'slice', chapter: 2, slice: 0 });
     const deletedTab = activeTab();
     assert.ok(deletedTab instanceof v.TabInputTextDiff);
@@ -649,40 +716,32 @@ export async function run() {
     assert.deepEqual(placed(), [['left', 0, ['Nothing imports it now.']]]);
 
     for (const stop of guide.stops.slice(4)) {
-      await v.commands.executeCommand('selfReview.guideNext');
-      await delay(1000);
+      await go('guideNext');
       assert.deepEqual(r.guide.current, stop);
     }
     // Back to the first slice: its check stayed done.
-    for (let i = 0; i < 4; i++) {
-      await v.commands.executeCommand('selfReview.guidePrevious');
-      await delay(1000);
-    }
+    for (let i = 0; i < 4; i++) await go('guidePrevious');
     assert.deepEqual(r.guide.current, { kind: 'slice', chapter: 0, slice: 0 });
     assert.deepEqual(
       [...notes.threads.values()][0].comments.map((c) => c.contextValue),
       ['guideChecked', 'guideCheck'],
     );
-    await v.commands.executeCommand('selfReview.guidePrevious');
-    await delay(1000);
+    await go('guidePrevious');
     assert.deepEqual(r.guide.current, { kind: 'overview' });
     assert.equal(notes.threads.size, 0, 'The overview clears guide threads');
 
     // A slice opened in a fresh diff still shows its own hunk, and closing the diff clears it.
     await v.commands.executeCommand('workbench.action.closeAllEditors');
-    await v.commands.executeCommand('selfReview.openStop', r, { kind: 'slice', chapter: 1, slice: 0 });
-    await delay(1500);
+    await go('openStop', r, { kind: 'slice', chapter: 1, slice: 0 });
     assert.equal(notes.threads.size, 1);
-    assert.ok(inView(96), 'A fresh diff opens at the slice, not at the first change');
+    await until(() => inView(96), 10_000, 'A fresh diff opens at the slice, not at the first change');
     await v.commands.executeCommand('workbench.action.closeAllEditors');
-    await delay(500);
-    assert.equal(notes.threads.size, 0, 'Closing the diff clears guide threads');
+    await until(() => notes.threads.size === 0, 10_000, 'Closing the diff clears guide threads');
     assert.ok(
       [...reviewer].every(([key, t]) => !disposed.has(t) && api.ui.threads.get(key) === t),
       'Guide code leaves reviewer threads alone',
     );
-    await v.commands.executeCommand('selfReview.openStop', r, { kind: 'slice', chapter: 0, slice: 0 });
-    await delay(1000);
+    await go('openStop', r, { kind: 'slice', chapter: 0, slice: 0 });
     assert.equal(notes.threads.size, 2);
 
     // Finish writes only reviewer feedback and leaves the guide as it was.
@@ -702,7 +761,7 @@ export async function run() {
     assert.ok(readFileSync(guidePath).equals(guideBytes), 'The guide file is unchanged');
 
     // Check state lives only in the session: reopening starts over.
-    await openGuide(guidePath);
+    await openGuide(guidePath, inPreview, 'The reopened guide shows its overview');
     // Finish narrowed r.guide to undefined; read it again.
     const reopened = r.guide as Review['guide'];
     assert.ok(reopened && reopened !== guide, 'A new guide session');
@@ -721,7 +780,7 @@ export async function run() {
     await repository.status();
     await v.commands.executeCommand('workbench.action.closeAllEditors');
     await v.commands.executeCommand('git.openChange', v.Uri.file(otherPath));
-    for (let i = 0; i < 60 && !(activeTab() instanceof v.TabInputTextDiff); i++) await delay(100);
+    await until(() => activeTab() instanceof v.TabInputTextDiff, 10_000, 'The ordinary diff opens');
     const ordinary = await comment(v.Uri.file(otherPath), 2, 'Keep this ordinary comment.');
     assert.deepEqual([r.base, r.right, r.guide], ['HEAD', undefined, undefined]);
     const ordinaryThreads = new Map(api.ui.threads);
@@ -748,7 +807,7 @@ export async function run() {
       const path = join(r.root, name);
       if (xml) writeFileSync(path, xml);
       notices.length = 0;
-      await openGuide(path);
+      await openGuide(path, () => notices.length, name + ' reports an error');
       assert.equal(notices.length, 1, name + ' reports one error');
       assert.match(notices[0], reason);
       assert.deepEqual([r.base, r.right, r.guide], ['HEAD', undefined, undefined], name);
@@ -803,7 +862,8 @@ export async function run() {
       ),
     );
     notices.length = 0;
-    await openGuide(stagedPath);
+    const slice = () => activeTab() instanceof v.TabInputTextDiff;
+    await openGuide(stagedPath, slice, 'A guide without overview opens its first slice');
     assert.deepEqual([r.base, r.right], [head, ''], 'A staged guide compares the index');
     const stagedTab = activeTab();
     assert.ok(stagedTab instanceof v.TabInputTextDiff, 'A guide without overview opens its first slice');
@@ -821,14 +881,13 @@ export async function run() {
       treePath,
       uncommitted(`base-sha="${head}" diff-fingerprint="${fingerprint([head], [treePath, output])}"`),
     );
-    await openGuide(treePath);
+    await openGuide(treePath, slice, 'A working-tree guide opens its first slice');
     assert.deepEqual([r.base, r.right], [head, undefined], 'A working-tree guide compares the disk');
     assert.deepEqual([r.drift, notices], [false, []], 'A matching fingerprint does not warn');
     const session = r.guide;
     writeFileSync(otherPath, 'drifted\n');
     await repository.status();
-    for (let i = 0; i < 50 && !r.drift; i++) await delay(100);
-    assert.ok(r.drift, 'The refresh found the drift');
+    await until(() => r.drift, 10_000, 'The refresh found the drift');
     assert.equal(notices.length, 1);
     assert.ok(notices[0].includes(core.GUIDE_WORKING_TREE_CHANGED), notices[0]);
     assert.deepEqual([r.base, r.right, r.guide], [head, undefined, session], 'The comparison stays');

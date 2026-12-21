@@ -115,11 +115,22 @@ export async function load(
   return { loaded, files, source, identity: result.identity, diagnostics: result.diagnostics };
 }
 
+const stagedFlag = (arg: string) => arg === '--staged' || arg === '--cached';
+
 /** The review sides of a guide source. A right side of '' is the index; undefined is the working tree. */
 function guideSides(source: LocalGuideSource): { base: string; right?: string } {
   if (source.kind === 'local-committed') return { base: source.baseSha, right: source.headSha };
-  const staged = source.diffArgs.some((arg) => arg === '--staged' || arg === '--cached');
-  return { base: source.baseSha, right: staged ? '' : undefined };
+  return { base: source.baseSha, right: source.diffArgs.some(stagedFlag) ? '' : undefined };
+}
+
+/**
+ * The same comparison with one staged flag. `--staged` and `--cached` are synonyms,
+ * and a recorded source with both is no longer a single comparison when restored.
+ */
+function oneStagedFlag(source: LocalGuideSource): LocalGuideSource {
+  if (source.kind === 'local-committed') return source;
+  const first = source.diffArgs.findIndex(stagedFlag);
+  return { ...source, diffArgs: source.diffArgs.filter((arg, i) => i === first || !stagedFlag(arg)) };
 }
 
 export interface GuideRequest {
@@ -142,7 +153,7 @@ export async function loadGuide(
   const output = core.resolveOutputTarget(null, loaded, root).path;
   // The repository hint is untrusted. Search only the workspace repository.
   const result = await core.loadGuidedLocalReview(
-    { guide, guidePath: path, source: { ...source, repository: undefined } },
+    { guide, guidePath: path, source: { ...oneStagedFlag(source), repository: undefined } },
     loaded.config,
     root,
     () => {},

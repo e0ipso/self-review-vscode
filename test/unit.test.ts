@@ -2,13 +2,13 @@ import { it, expect, afterEach, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import * as core from '@self-review/core';
 import { capture, exportNote, mapLine, Note, shift, verify } from '../src/model';
 import { gitRef, gitlensRef, sourceFor, resolveSource, load } from '../src/source';
 import { Review } from '../src/review';
-import { GuideSession, layoutSlice, readGuide } from '../src/guide';
+import { GuideSession, inertMarkdown, layoutSlice, readGuide } from '../src/guide';
 import type { GuideStop } from '../src/guide';
 import type { DiffFile, ReviewGuide } from '@self-review/types';
 
@@ -464,6 +464,61 @@ it('tracks the current guide stop and steps through the reading order', () => {
   expect(session.current).toBeUndefined();
 });
 
+it('keeps the current stop and checks on their slices when a refresh drops an earlier chapter', () => {
+  const group = (name: string, ...slices: ReviewGuide['groups'][number]['slices']) => ({
+    name,
+    rationale: 'Why ' + name,
+    slices,
+  });
+  const slice = (
+    path: string,
+    description: string,
+    line: number,
+    newLines?: { start: number; end: number },
+  ) => ({
+    path,
+    description,
+    newLines,
+    notes: [{ line, side: 'new' as const, text: description, check: description + '?' }],
+  });
+  const guide: ReviewGuide = {
+    groups: [
+      group('A', slice('a.ts', 'A', 3)),
+      group('B', slice('b.ts', 'Top', 3, { start: 1, end: 10 }), slice('b.ts', 'Bottom', 50)),
+      group('C', slice('c.ts', 'C', 3)),
+    ],
+  };
+  const a = guideFile('a.ts', 3),
+    b = guideFile('b.ts', 3, 50),
+    c = guideFile('c.ts', 3);
+  const session = new GuideSession({ path: '/repo/g.xml', guide, source: committed, files: [a, b, c] });
+  const described = (stop?: GuideStop) => (stop ? session.slice(stop)?.description : undefined);
+  const bottom = { kind: 'slice', chapter: 1, slice: 1 } as const;
+  expect(described(bottom)).toBe('Bottom');
+  session.visit(bottom);
+  const ids = session.stops.map((stop) => session.slice(stop)!.notes[0].id);
+  for (const id of ids) session.toggle(id);
+
+  // Reverting a.ts drops chapter A. The reader stays on B's bottom slice, and its checks stay done.
+  session.rebuild([b, c]);
+  expect(session.chapters.map((chapter) => chapter.name)).toEqual(['B', 'C']);
+  expect(session.current).toEqual({ kind: 'slice', chapter: 0, slice: 1 });
+  expect(described(session.current)).toBe('Bottom');
+  expect(described(session.step(1))).toBe('C');
+  expect(session.stops.map((stop) => session.slice(stop)!.notes[0].id)).toEqual(ids.slice(1));
+  expect(ids.slice(1).every((id) => session.isChecked(id))).toBe(true);
+  expect(session.progress()).toEqual({ done: 3, total: 3 });
+
+  // Reverting the top hunk drops the top slice; the reader stays on the bottom one.
+  session.rebuild([guideFile('b.ts', 50), c]);
+  expect(described(session.current)).toBe('Bottom');
+  // A current slice whose own hunk goes is dropped, not moved to another slice.
+  session.visit({ kind: 'slice', chapter: 1, slice: 0 });
+  expect(described(session.current)).toBe('C');
+  session.rebuild([guideFile('b.ts', 50)]);
+  expect(session.current).toBeUndefined();
+});
+
 type Row = [type: 'context' | 'addition' | 'deletion', old: number | null, new: number | null];
 /** A diff file whose hunks list their rows; hunk coordinates come from the rows. */
 function rowsFile(path: string, changeType: DiffFile['changeType'], ...hunks: Row[][]): DiffFile {
@@ -649,6 +704,7 @@ function treeVscode() {
   const uri = (fields: Record<string, string>) => ({
     ...fields,
     with: (more: object) => ({ ...fields, ...more }),
+    toString: () => fields.scheme + ':' + fields.path,
   });
   let onCheck: (e: { items: [unknown, number][] }) => void = () => {};
   const vscode = {
@@ -933,7 +989,7 @@ function guideVscode() {
   };
   const state = {
     editors: [] as ReturnType<typeof editor>[],
-    tabs: [] as { input: unknown }[],
+    tabs: [] as { input: unknown; isActive?: boolean }[],
     sideBySide: true,
     messages: [] as string[],
   };
@@ -960,6 +1016,7 @@ function guideVscode() {
           return [{ tabs: state.tabs }];
         },
         onDidChangeTabs: tabs.event,
+        onDidChangeTabGroups: emitter<void>().event,
       },
       createTextEditorDecorationType: () => {
         const type = { disposed: false, dispose: () => void (type.disposed = true) };
@@ -1050,7 +1107,7 @@ it('shows the open slice as read-only guide threads and decorations, and clears 
     const leftEditor = fake.editor(leftUri),
       rightEditor = fake.editor(rightUri);
     fake.state.editors.push(leftEditor, rightEditor);
-    const tab = { input: new fake.TabInputTextDiff(leftUri, rightUri) };
+    const tab = { input: new fake.TabInputTextDiff(leftUri, rightUri), isActive: true };
     fake.state.tabs.push(tab);
     const reviewer = fake
       .controller('selfReview')
@@ -1165,6 +1222,93 @@ it('shows the open slice as read-only guide threads and decorations, and clears 
   }
 });
 type StopOpenedLike = { review: unknown; stop: GuideStop; note?: string };
+
+it('shows guide notes only while the slice diff is the active tab and follows the slice through a refresh', async () => {
+  const fake = guideVscode();
+  vi.resetModules();
+  vi.doMock('vscode', () => fake.vscode);
+  try {
+    const { GuideNotes } = await import('../src/guide-ui');
+    const { sides, uriFor } = await import('../src/ui');
+    const group = (name: string, newLines?: { start: number; end: number }, line = 0) => ({
+      name,
+      rationale: 'Why',
+      slices: [
+        {
+          path: line ? 'a.ts' : 'other.ts',
+          description: name,
+          newLines,
+          notes: line ? [{ line, side: 'new' as const, text: name + ' note' }] : [],
+        },
+      ],
+    });
+    const guide: ReviewGuide = {
+      groups: [group('Other'), group('Top', { start: 1, end: 10 }, 3), group('Bottom', undefined, 50)],
+    };
+    const a = guideFile('a.ts', 3, 50);
+    const session = new GuideSession({
+      path: '/repo/g.xml',
+      guide,
+      source: committed,
+      files: [guideFile('other.ts', 1), a],
+    });
+    // A working-tree guide: the right side is the file on disk.
+    const review = { root: '/repo', base: 'a'.repeat(40), right: undefined, guide: session };
+    const [leftUri, rightUri] = sides(review as unknown as Review, a) as unknown as FakeUri[];
+    const guideTab = { input: new fake.TabInputTextDiff(leftUri, rightUri), isActive: true };
+    // Source Control's diff of the same file: another base, the same file on the right.
+    const scmLeft = uriFor('/repo', 'a.ts', '~') as unknown as FakeUri;
+    const scmTab = { input: new fake.TabInputTextDiff(scmLeft, rightUri), isActive: false };
+    fake.state.tabs.push(guideTab, scmTab);
+    const guideRight = fake.editor(rightUri);
+    fake.state.editors.push(fake.editor(leftUri), guideRight);
+    const stops = fake.emitter<StopOpenedLike>();
+    const notes = new GuideNotes(stops.event as never);
+    const texts = () =>
+      ([...notes.threads.values()] as unknown as FakeThread[]).flatMap((t) =>
+        t.comments.map((c) => c.body),
+      );
+    const front = (tab: typeof guideTab, ...editors: ReturnType<typeof fake.editor>[]) => {
+      for (const t of fake.state.tabs) t.isActive = t === tab;
+      fake.state.editors.splice(0, fake.state.editors.length, ...editors);
+      fake.tabsChanged();
+      fake.visibleChanged();
+    };
+
+    stops.fire({ review, stop: { kind: 'slice', chapter: 1, slice: 0 } });
+    const decoration = fake.decorations.at(-1)!;
+    expect(texts()).toEqual(['Top note']);
+    expect(guideRight.painted.get(decoration)).toHaveLength(1);
+
+    // The Source Control diff comes to the front: the guide notes and markers go.
+    const shown = [...notes.threads.values()] as unknown as FakeThread[];
+    const scmRight = fake.editor(rightUri);
+    front(scmTab, fake.editor(scmLeft), scmRight);
+    expect(notes.threads.size).toBe(0);
+    expect(shown.every((t) => t.disposed)).toBe(true);
+    expect(scmRight.painted.get(decoration) ?? []).toEqual([]);
+    expect(decoration.disposed).toBe(false);
+
+    // Back on the guide diff, the same slice shows again.
+    front(guideTab, fake.editor(leftUri), guideRight);
+    expect(texts()).toEqual(['Top note']);
+    expect(guideRight.painted.get(decoration)).toHaveLength(1);
+
+    // A refresh that drops an earlier chapter keeps the open slice, not the one now at its index.
+    session.rebuild([a]);
+    expect(session.chapters.map((c) => c.name)).toEqual(['Top', 'Bottom']);
+    expect(texts()).toEqual(['Top note']);
+
+    // Closing the guide diff ends the slice.
+    fake.state.tabs.splice(0, 1);
+    fake.tabsChanged();
+    expect(notes.threads.size).toBe(0);
+    expect(decoration.disposed).toBe(true);
+    notes.dispose();
+  } finally {
+    vi.doUnmock('vscode');
+  }
+});
 
 it('scopes comment menus to their controller so guide notes offer only the check actions', () => {
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -1373,4 +1517,175 @@ it('ignores the repository hint of a guide whose commits are not in the workspac
   await expect(openGuide(r, path)).rejects.toThrow(/commits not found/);
   expect(r.base).toBeUndefined();
   expect(r.guide).toBeUndefined();
+});
+
+it('refuses to open a guide while a review in another repository is active', async () => {
+  const a = fixture(),
+    b = fixture();
+  const head = b.git('rev-parse', 'HEAD');
+  const path = join(temp(), 'guide.xml');
+  writeFileSync(path, guideXml(`base-sha="${head}" diff-fingerprint="${'c'.repeat(64)}"`));
+  const ra = a.review(() => {}),
+    rb = b.review(() => {});
+  await ra.start();
+  ra.model.add('Keep this comment', 'task');
+  const { guide, source } = await readGuide(path, join(b.root, 'review.xml'));
+  await expect(rb.startGuide(path, guide, source, [ra, rb])).rejects.toThrow(
+    new RegExp(`review is in progress in ${basename(a.root)}\\..*Finish.*Discard`),
+  );
+  expect([rb.base, rb.guide]).toEqual([undefined, undefined]);
+  expect(ra.base).toBe('HEAD');
+  expect(ra.model.notes.map((n) => n.body)).toEqual(['Keep this comment']);
+  await ra.end();
+  // A review that starts in the other repository while the guide loads also blocks it.
+  const opening = rb.startGuide(path, guide, source, [ra, rb]);
+  ra.base = 'HEAD';
+  await expect(opening).rejects.toThrow(new RegExp(`review is in progress in ${basename(a.root)}\\.`));
+  expect(rb.guide).toBeUndefined();
+  ra.base = undefined;
+  await rb.startGuide(path, guide, source, [ra, rb]);
+  expect(rb.guide).toBeDefined();
+  await rb.end();
+});
+
+it('refuses to finish into the guide file when the output setting moves onto it', async () => {
+  const { root, git, write, first, review } = fixture();
+  const second = git('rev-parse', 'HEAD');
+  const path = join(root, 'review.guide.xml');
+  writeFileSync(path, guideXml(`base-sha="${first}" head-sha="${second}"`));
+  const bytes = readFileSync(path);
+  const r = review(() => {});
+  await openGuide(r, path);
+  r.model.add('Keep this', 'task', 'price.ts', { side: 'new', start: 2, end: 2 });
+  write('output-file: review.guide.xml\n', '.self-review.yaml');
+  // Finish reloads first, which adopts the new configuration.
+  await r.reload();
+  await expect(r.publish()).rejects.toThrow(/review\.guide\.xml: it is the guide file/);
+  // The configuration watcher also adopts it without a reload.
+  write('output-file: ./sub/../review.guide.xml\n', '.self-review.yaml');
+  r.loaded = core.loadConfigWithProvenance({ cwd: root });
+  await expect(r.publish()).rejects.toThrow(/it is the guide file/);
+  expect(readFileSync(path)).toEqual(bytes);
+  expect(r.guide).toBeDefined();
+  expect(r.model.notes.map((n) => n.body)).toEqual(['Keep this']);
+  // Another output file still finishes.
+  write('output-file: out.xml\n', '.self-review.yaml');
+  r.loaded = core.loadConfigWithProvenance({ cwd: root });
+  expect(core.parseReviewXml(await r.publish()).comments.map((c) => c.body)).toEqual(['Keep this']);
+  expect(readFileSync(path)).toEqual(bytes);
+});
+
+it('restores the draft of a staged guide that names both --staged and --cached', async () => {
+  const { root, git, write, review } = fixture();
+  const head = git('rev-parse', 'HEAD');
+  git('add', 'price.ts');
+  write('one\nfive\n');
+  const path = join(temp(), 'guide.xml');
+  writeFileSync(
+    path,
+    guideXml(
+      `git-diff-args="--staged --cached" base-sha="${head}" diff-fingerprint="${fingerprint(root, ['--staged', head])}"`,
+    ),
+  );
+  const warn = vi.fn();
+  const r = review(warn);
+  await openGuide(r, path);
+  expect(warn).not.toHaveBeenCalled();
+  expect([r.base, r.right]).toEqual([head, '']);
+  expect(r.state().source).toMatchObject({ gitDiffArgs: '--staged ' + head });
+  r.model.add('Fix', 'task', 'price.ts', { side: 'new', start: 2, end: 2 });
+  await r.flush();
+  const restored = review();
+  await restored.start(r.draft.xml);
+  expect([restored.base, restored.right]).toEqual([head, '']);
+  expect(restored.model.notes.map((n) => n.body)).toEqual(['Fix']);
+  await restored.end();
+  await r.end();
+});
+
+it('makes a guide overview inert for the Markdown preview but keeps its code', async () => {
+  // Images and raw HTML lose their syntax, so the preview loads nothing.
+  expect(
+    inertMarkdown('See ![chart](https://e.test/c.png) and ![ref][r].\n\n[r]: https://e.test/r.png'),
+  ).toBe('See \\![chart](https://e.test/c.png) and \\![ref][r].\n\n[r]: https://e.test/r.png');
+  expect(
+    inertMarkdown(
+      '<img src="https://e.test/i.png">\n<iframe src="https://e.test"></iframe> <video src=x> <link href=x> <style>a{}</style> <https://e.test>',
+    ),
+  ).toBe(
+    '\\<img src="https://e.test/i.png">\n\\<iframe src="https://e.test">\\</iframe> \\<video src=x> \\<link href=x> \\<style>a{}\\</style> \\<https://e.test>',
+  );
+  // An escaped backtick does not open inline code; the rest of its run can.
+  expect(inertMarkdown('\\`` <b>')).toBe('\\`\\` \\<b>');
+  expect(inertMarkdown('\\`` <b> ``<i>`')).toBe('\\`` <b> ``<i>`');
+  // Escapes stay escapes; an escaped backslash does not protect what follows it.
+  expect(inertMarkdown('\\![a](x) \\<b> \\\\![c](y) \\\\<d> !![e](z)')).toBe(
+    '\\![a](x) \\<b> \\\\\\![c](y) \\\\\\<d> !\\![e](z)',
+  );
+  // Fenced and inline code keep their text. Fences lose their info string, so diagrams stay source.
+  const diagram = 'graph TD\n  A["<b>Open</b>"] --> B["![x](y)"]\n  C@{ img: "https://e.test/c.png" }';
+  expect(
+    inertMarkdown(
+      'Before `<b>` and ``a ` ![x](y)``\n```mermaid\n' +
+        diagram +
+        '\n```\n~~~ math\n<i>\n~~~\r\nAfter <i>',
+    ),
+  ).toBe('Before `<b>` and ``a ` ![x](y)``\n\n```\n' + diagram + '\n```\n\n~~~\n<i>\n~~~\nAfter \\<i>');
+
+  // Code ends where the preview ends it, so nothing outside code escapes these rules.
+  const cases: [string, string][] = [
+    // An indented fence closed at column 0 must not leave the next fence unescaped.
+    [
+      '  ```\ncode <x>\n```\n![y](https://e.test/y.png)\n```',
+      '```\ncode <x>\n```\n\\![y](https://e.test/y.png)\n\n```\n```',
+    ],
+    // Inline code pairs on one line only.
+    ['a ` b\n`<img src=https://e.test/i.png>` c', 'a \\` b\n`<img src=https://e.test/i.png>` c'],
+    // A table splits cells at pipes, even inside backticks.
+    ['| `a | <img src=x>` |', '| \\`a | \\<img src=x>\\` |'],
+    // Backticks in the info string: the preview would not see a fence, so the info goes.
+    ['```js`\n![x](https://e.test/x.png)\n```', '```\n![x](https://e.test/x.png)\n```'],
+    // Front matter cannot end inside a fence.
+    [
+      '---\n```\n---\n![x](https://e.test/x.png)\n```',
+      '\\---\n\n```\n---\n![x](https://e.test/x.png)\n```',
+    ],
+    // A line that lost its indentation cannot close the fence early.
+    ['   ```\n      ```\n<b>\n   ```', '````\n   ```\n<b>\n````'],
+    // A math block cannot end inside a fence, and inline math cannot take a backtick from inline code.
+    [
+      '$$\n```\n$$\n![x](https://e.test/x.png)\n```',
+      '\\$\\$\n\n```\n$$\n![x](https://e.test/x.png)\n```',
+    ],
+    ['$`$<img src=x>` $x$', '\\$`$<img src=x>` \\$x\\$'],
+    // A fence starts after a blank line, so no block before it, such as a table, can take its first line.
+    [
+      '| a |\n| - |\n| c |\n```\n![x](https://e.test/x.png)\n```',
+      '| a |\n| - |\n| c |\n\n```\n![x](https://e.test/x.png)\n```',
+    ],
+    // Mermaid containers do not open, so they neither render nor end inside a fence.
+    [
+      '::: mermaid\nflowchart TD\n  A@{ img: "https://e.test/a.png" }\n:::',
+      '\\::: mermaid\nflowchart TD\n  A@{ img: "https://e.test/a.png" }\n\\:::',
+    ],
+    [
+      '- ::: mermaid\n```\n:::\n![x](https://e.test/x.png)\n```',
+      '- \\::: mermaid\n\n```\n:::\n![x](https://e.test/x.png)\n```',
+    ],
+  ];
+  for (const [input, output] of cases) expect(inertMarkdown(input)).toBe(output);
+
+  // The overview document serves the inert text.
+  const { vscode } = treeVscode();
+  vi.resetModules();
+  vi.doMock('vscode', () => vscode);
+  try {
+    const { GuideOverviews, overviewUri } = await import('../src/ui');
+    const review = { root: '/repo', guide: { guide: { overview: '![x](https://e.test/x.png)' } } };
+    const overviews = new GuideOverviews([review as unknown as Review]);
+    const uri = overviewUri(review as unknown as Review);
+    expect(overviews.provideTextDocumentContent(uri)).toBe('\\![x](https://e.test/x.png)');
+  } finally {
+    vi.doUnmock('vscode');
+  }
 });

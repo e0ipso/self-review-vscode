@@ -313,8 +313,13 @@ starts the desktop app.
   changes open. Version 1 guides do not open.
 - The diff is the one the guide pins, loaded through core's `loadGuidedLocalReview`. It is fixed for
   the review, so source widening does not change it.
-- Any active review, or a saved draft that is not restored, blocks opening a guide. The error tells
-  the user to finish, discard or restore first.
+- An active review in any workspace repository, or a saved draft of the guide's repository that is
+  not restored, blocks opening a guide. The error names the repository and tells the user to
+  finish, discard or restore first.
+- Finish refuses to write the review over the guide file, also when `output-file` changes to it
+  during the review. The review and its comments stay.
+- `--staged` and `--cached` in a guide count as one flag, so the recorded source stays a single
+  comparison that a draft can restore.
 - If the working tree changed since the guide was written, a warning says some notes may not match.
 
 ### 11.2 Reading
@@ -323,8 +328,10 @@ starts the desktop app.
   implicit trailing chapter that core adds for changes no slice covers. Each chapter shows its check
   progress.
 - The overview opens in the Markdown preview (`markdown.showPreview`) from a read-only
-  `self-review-guide` virtual document. The document is plain text, so the preview keeps its default
-  security.
+  `self-review-guide` virtual document. The preview's default security still loads HTTPS images,
+  so the extension serves the overview inert (`inertMarkdown`). Outside code it escapes images, raw
+  HTML, math and `:::` containers. Fenced blocks keep their text but lose their info string, so no
+  preview plugin, such as the built-in Mermaid support, renders them. Inline code keeps its text.
 - A slice opens the full-file diff of its file. `GuideNotes` marks the hunks the slice owns and
   scrolls to the first one, or to the note the user chose.
 - `selfReview.guideNext` and `selfReview.guidePrevious` step through the reading order. They show in
@@ -342,8 +349,13 @@ starts the desktop app.
 - A note can carry a check. Tree checkboxes and the note actions `selfReview.guideCheck` and
   `selfReview.guideUncheck` set it. Check state lives in `GuideSession` only. It is not saved in the
   draft or in `review.xml`.
-- For a working-tree guide, the right side of the diff is the file on disk, so threads and markers
-  can also show in a plain editor of that file while the slice is open.
+- A check belongs to its note's place in the guide: group, path, side, line and repeat. The current
+  stop belongs to its slice's group, path, description and repeat. A refresh that drops another
+  chapter keeps both.
+- Threads and markers show only while the slice's diff is the active tab of its group. They hide
+  while another tab is in front and come back with it. VS Code shows threads in every editor of
+  their URI. For a working-tree guide the right side is the file on disk, so they also show in other
+  editors of that file while the diff is in front.
 - Guide text is untrusted. Notes and tree items show it as plain text, never as Markdown or HTML.
 
 ## 12. Security and runtime rules
