@@ -2,11 +2,13 @@ import * as v from 'vscode';
 import { strict as assert } from 'node:assert';
 import { execFileSync } from 'node:child_process';
 import { join, relative } from 'node:path';
-import { writeFileSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { writeFileSync, readFileSync, rmSync } from 'node:fs';
 
 import type { activate } from '../src/extension';
 import { overviewUri, uriFor } from '../src/ui';
 import { Review } from '../src/review';
+import { pathOf } from '../src/model';
 import * as core from '@self-review/core';
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export async function run() {
@@ -407,45 +409,95 @@ export async function run() {
     changes.dispose();
   }
 
-  // A guide opens its overview first, then steps through its slices in tree order.
-  // Two distant changes in one file belong to two chapters.
-  const numbered = Array.from({ length: 120 }, (_, i) => 'line ' + (i + 1));
-  writeFileSync(join(r.root, 'guided.ts'), numbered.join('\n') + '\n');
-  git('add', 'guided.ts');
-  git('commit', '-qm', 'Guided base');
-  const guidedBase = git('rev-parse', 'HEAD');
-  numbered[1] = 'LINE 2';
-  numbered[99] = 'line 100 changed';
-  writeFileSync(join(r.root, 'guided.ts'), numbered.join('\n') + '\n');
-  git('commit', '-qam', 'Guided head');
-  const guidePath = join(r.root, 'review.guide.xml');
-  writeFileSync(
-    guidePath,
-    `<?xml version="1.0" encoding="UTF-8"?>
-<guide xmlns="urn:self-review-guide:v2" base-sha="${guidedBase}" head-sha="${git('rev-parse', 'HEAD')}">
+  // Guided reviews report refusals and drift as notifications. Record them.
+  const notices: string[] = [];
+  const { showErrorMessage, showWarningMessage } = v.window;
+  const record =
+    <F extends (...args: never[]) => unknown>(show: F) =>
+    (message: string, ...rest: unknown[]) => {
+      notices.push(message);
+      return Reflect.apply(show, v.window, [message, ...rest]);
+    };
+  Object.assign(v.window, {
+    showErrorMessage: record(showErrorMessage),
+    showWarningMessage: record(showWarningMessage),
+  });
+  const blob = (sha: string, path: string) =>
+    execFileSync('git', ['show', sha + ':' + path], { cwd: r.root, encoding: 'utf8' });
+  const activeTab = () => v.window.tabGroups.activeTabGroup.activeTab?.input;
+  const openGuide = async (path: string) => {
+    await v.commands.executeCommand('workbench.action.closeAllEditors');
+    await v.commands.executeCommand('selfReview.openGuide', v.Uri.file(path));
+    await delay(1500);
+  };
+  try {
+    // A pinned commit pair: two distant changes in one file, a hunk no slice
+    // claims, a file the guide does not list and a deletion.
+    const numbered = Array.from({ length: 120 }, (_, i) => 'line ' + (i + 1));
+    const writeGuided = () => writeFileSync(join(r.root, 'guided.ts'), numbered.join('\n') + '\n');
+    writeGuided();
+    writeFileSync(join(r.root, 'gone.ts'), 'export const gone = 1;\n');
+    git('add', 'guided.ts', 'gone.ts');
+    git('commit', '-qm', 'Guided base');
+    const guidedBase = git('rev-parse', 'HEAD');
+    numbered[1] = 'LINE 2';
+    numbered[59] = 'line 60 changed';
+    numbered[99] = 'line 100 changed';
+    writeGuided();
+    writeFileSync(join(r.root, 'unlisted.ts'), 'export const unlisted = true;\n');
+    git('add', 'guided.ts', 'unlisted.ts');
+    git('rm', '-q', 'gone.ts');
+    git('commit', '-qm', 'Guided head');
+    const guidedHead = git('rev-parse', 'HEAD');
+    // The checkout moves on after the guide is written, in a commit and on disk.
+    numbered[1] = 'Line 2 later';
+    writeGuided();
+    git('commit', '-qam', 'After the guide');
+    numbered[0] = 'line 1 on disk';
+    writeGuided();
+    await repository.status();
+    const guidePath = join(r.root, 'review.guide.xml');
+    writeFileSync(
+      guidePath,
+      `<?xml version="1.0" encoding="UTF-8"?>
+<guide xmlns="urn:self-review-guide:v2" base-sha="${guidedBase}" head-sha="${guidedHead}">
   <overview># Why it changed</overview>
   <group name="Casing">
     <rationale>Read the casing first.</rationale>
     <slice path="guided.ts" new-start="1" new-end="10"><description>Uppercases the second line.</description>
       <note line="2"><text>Shouting on purpose.</text><check>Is uppercase intended?</check></note>
-      <note line="2"><text>A second note on the same line.</text></note>
+      <note line="2"><text>A second note on the same line.</text><check>Is line 2 tested?</check></note>
       <note line="2" side="old"><text>The lowercase line goes.</text></note>
     </slice>
   </group>
   <group name="Tail">
     <rationale>Then the tail.</rationale>
-    <slice path="guided.ts"><description>Changes line 100.</description>
+    <slice path="guided.ts" new-start="95" new-end="105"><description>Changes line 100.</description>
       <note line="100"><text>The tail changes too.</text></note>
     </slice>
   </group>
+  <group name="Removal">
+    <rationale>Last, the removed module.</rationale>
+    <slice path="gone.ts"><description>Deletes the old module.</description>
+      <note line="1" side="old"><text>Nothing imports it now.</text></note>
+    </slice>
+  </group>
 </guide>`,
-  );
-  await v.commands.executeCommand('workbench.action.closeAllEditors');
-  await v.commands.executeCommand('selfReview.openGuide', v.Uri.file(guidePath));
-  await delay(1500);
-  assert.ok(r.guide, 'Guide session started');
-  try {
-    const activeTab = () => v.window.tabGroups.activeTabGroup.activeTab?.input;
+    );
+    const guideText = [
+      'Why it changed',
+      'Shouting on purpose.',
+      'Is uppercase intended?',
+      'A second note on the same line.',
+      'Is line 2 tested?',
+      'The lowercase line goes.',
+      'The tail changes too.',
+      'Nothing imports it now.',
+    ];
+    const guideBytes = readFileSync(guidePath);
+    await openGuide(guidePath);
+    assert.ok(r.guide, 'Guide session started');
+    assert.deepEqual([r.base, r.right], [guidedBase, guidedHead], 'The guide pins its commit pair');
     const overviewTab = activeTab();
     assert.ok(
       overviewTab instanceof v.TabInputWebview && /markdown\.preview/.test(overviewTab.viewType),
@@ -453,23 +505,60 @@ export async function run() {
     );
     assert.deepEqual(r.guide.current, { kind: 'overview' });
     assert.equal((await v.workspace.openTextDocument(overviewUri(r))).getText(), '# Why it changed');
+
+    // Reading order: the overview, the chapters, then Everything else with the
+    // unclaimed hunk of guided.ts and the unlisted file.
+    const guide = r.guide;
+    const order = guide.stops.map((stop) =>
+      stop.kind === 'overview'
+        ? 'Overview'
+        : guide.chapters[stop.chapter].name + ': ' + pathOf(guide.slice(stop)!.file),
+    );
+    assert.deepEqual(order, [
+      'Overview',
+      'Casing: guided.ts',
+      'Tail: guided.ts',
+      'Removal: gone.ts',
+      'Everything else: guided.ts',
+      'Everything else: unlisted.ts',
+    ]);
+    const rest = guide.slice(guide.stops[4])!;
+    assert.deepEqual(
+      rest.hunkIndexes.map((i) => rest.file.hunks[i].newStart),
+      [57],
+      'Everything else holds the hunk at line 60',
+    );
     const labels = (api.ui.getChildren() ?? []).map((n) => String(n.label));
-    assert.deepEqual(labels.slice(0, 2), ['Overview', 'Casing']);
+    assert.deepEqual(labels, ['Overview', 'Casing', 'Tail', 'Removal', 'Everything else']);
+
     await v.commands.executeCommand('selfReview.guideNext');
     await delay(1000);
     const diffTab = activeTab();
     assert.ok(diffTab instanceof v.TabInputTextDiff, 'Next stop opens a diff');
-    assert.equal(diffTab.modified.fsPath, join(r.root, 'guided.ts'));
     assert.deepEqual(r.guide.current, { kind: 'slice', chapter: 0, slice: 0 });
+    // Both sides show the pinned blobs, not the moved checkout.
+    assert.equal(JSON.parse(diffTab.original.query).ref, guidedBase);
+    assert.equal(JSON.parse(diffTab.modified.query).ref, guidedHead);
+    assert.equal(
+      (await v.workspace.openTextDocument(diffTab.original)).getText(),
+      blob(guidedBase, 'guided.ts'),
+    );
+    assert.equal(
+      (await v.workspace.openTextDocument(diffTab.modified)).getText(),
+      blob(guidedHead, 'guided.ts'),
+    );
 
     // Guide notes are read-only threads on the side and line they anchor to.
     const notes = api.guideNotes;
-    const sideOf = (u: v.Uri) =>
-      u.toString() === diffTab.original.toString()
+    const sideOf = (u: v.Uri) => {
+      const tab = activeTab();
+      if (!(tab instanceof v.TabInputTextDiff)) return u.toString();
+      return u.toString() === tab.original.toString()
         ? 'left'
-        : u.toString() === diffTab.modified.toString()
+        : u.toString() === tab.modified.toString()
           ? 'right'
           : u.toString();
+    };
     const placed = () =>
       [...notes.threads.values()].map((t) => [
         sideOf(t.uri),
@@ -480,7 +569,10 @@ export async function run() {
       [
         'right',
         1,
-        ['Shouting on purpose.\n\n☐ Is uppercase intended?', 'A second note on the same line.'],
+        [
+          'Shouting on purpose.\n\n☐ Is uppercase intended?',
+          'A second note on the same line.\n\n☐ Is line 2 tested?',
+        ],
       ],
       ['left', 1, ['The lowercase line goes.']],
     ]);
@@ -497,11 +589,18 @@ export async function run() {
     assert.ok(inView(0), 'The first slice opens at its first owned hunk');
     shot('guide-first');
 
-    // Reviewer feedback keeps its own threads while guide threads come and go.
-    r.model.add('Is the tail tested?', 'question', 'guided.ts', { side: 'new', start: 100, end: 100 });
-    await delay(300);
-    const reviewer = new Map(api.ui.threads);
-    assert.equal(reviewer.size, 1);
+    // Of two checks at one line, only the toggled one changes. The note action
+    // and the tree checkbox share one state.
+    const checkStates = () => {
+      const casing = (api.ui.getChildren() ?? []).find((n) => n.label === 'Casing');
+      return casing?.children?.[0]?.children?.map((n) => [n.label, n.checkboxState]);
+    };
+    const { Checked, Unchecked } = v.TreeItemCheckboxState;
+    assert.deepEqual(checkStates(), [
+      ['Is uppercase intended?', Unchecked],
+      ['Is line 2 tested?', Unchecked],
+    ]);
+    const first = [...notes.threads.values()];
     const disposed = new Set<v.CommentThread>();
     const spy = (t: v.CommentThread) => {
       const dispose = t.dispose;
@@ -510,25 +609,22 @@ export async function run() {
         dispose();
       };
     };
-    reviewer.forEach(spy);
-    const first = [...notes.threads.values()];
     first.forEach(spy);
-
-    // The note's check action and the tree checkbox share one state.
-    const checkNode = () => {
-      const casing = (api.ui.getChildren() ?? []).find((n) => n.label === 'Casing');
-      return casing?.children?.[0]?.children?.find((n) => n.label === 'Is uppercase intended?');
-    };
-    assert.equal(checkNode()?.checkboxState, v.TreeItemCheckboxState.Unchecked);
-    assert.equal(first[0].comments[0].contextValue, 'guideCheck');
     await v.commands.executeCommand('selfReview.guideCheck', first[0].comments[0]);
-    assert.equal(checkNode()?.checkboxState, v.TreeItemCheckboxState.Checked);
-    assert.equal(first[0].comments[0].contextValue, 'guideChecked');
+    assert.deepEqual(checkStates(), [
+      ['Is uppercase intended?', Checked],
+      ['Is line 2 tested?', Unchecked],
+    ]);
+    assert.deepEqual(
+      first[0].comments.map((c) => c.contextValue),
+      ['guideChecked', 'guideCheck'],
+    );
     assert.equal(disposed.size, 0, 'A check updates threads in place');
     await v.commands.executeCommand('selfReview.guideUncheck', first[0].comments[0]);
-    assert.equal(checkNode()?.checkboxState, v.TreeItemCheckboxState.Unchecked);
+    assert.equal(checkStates()?.[0][1], Unchecked);
+    await v.commands.executeCommand('selfReview.guideCheck', first[0].comments[0]);
 
-    // The next slice of the same diff moves focus and replaces the guide threads.
+    // The next slice of the same file moves focus and replaces the guide threads.
     await v.commands.executeCommand('selfReview.guideNext');
     await delay(1000);
     assert.deepEqual(r.guide.current, { kind: 'slice', chapter: 1, slice: 0 });
@@ -540,8 +636,42 @@ export async function run() {
     assert.ok(inView(96), 'The tail slice reveals its hunk');
     shot('guide-tail');
 
-    await v.commands.executeCommand('selfReview.guidePrevious');
+    // Reviewer feedback in a guide diff keeps its own threads while guide threads come and go.
+    const tailNote = await comment(diffTab.modified, 99, 'Is the tail tested?');
+    assert.deepEqual([tailNote.filePath, tailNote.lineRange?.side], ['guided.ts', 'new']);
+    const reviewer = new Map(api.ui.threads);
+    assert.equal(reviewer.size, 1);
+    await api.submit({ thread: [...reviewer.values()][0], text: 'Yes, in tail.test.ts.' });
+    reviewer.forEach(spy);
+
+    // The deleted file shows its base blob on the left and nothing on the right.
+    await v.commands.executeCommand('selfReview.guideNext');
     await delay(1000);
+    assert.deepEqual(r.guide.current, { kind: 'slice', chapter: 2, slice: 0 });
+    const deletedTab = activeTab();
+    assert.ok(deletedTab instanceof v.TabInputTextDiff);
+    assert.equal(
+      (await v.workspace.openTextDocument(deletedTab.original)).getText(),
+      blob(guidedBase, 'gone.ts'),
+    );
+    assert.equal(deletedTab.modified.scheme, 'self-review-empty');
+    assert.deepEqual(placed(), [['left', 0, ['Nothing imports it now.']]]);
+
+    for (const stop of guide.stops.slice(4)) {
+      await v.commands.executeCommand('selfReview.guideNext');
+      await delay(1000);
+      assert.deepEqual(r.guide.current, stop);
+    }
+    // Back to the first slice: its check stayed done.
+    for (let i = 0; i < 4; i++) {
+      await v.commands.executeCommand('selfReview.guidePrevious');
+      await delay(1000);
+    }
+    assert.deepEqual(r.guide.current, { kind: 'slice', chapter: 0, slice: 0 });
+    assert.deepEqual(
+      [...notes.threads.values()][0].comments.map((c) => c.contextValue),
+      ['guideChecked', 'guideCheck'],
+    );
     await v.commands.executeCommand('selfReview.guidePrevious');
     await delay(1000);
     assert.deepEqual(r.guide.current, { kind: 'overview' });
@@ -560,12 +690,164 @@ export async function run() {
       [...reviewer].every(([key, t]) => !disposed.has(t) && api.ui.threads.get(key) === t),
       'Guide code leaves reviewer threads alone',
     );
-    // The review ends below with this slice open.
     await v.commands.executeCommand('selfReview.openStop', r, { kind: 'slice', chapter: 0, slice: 0 });
     await delay(1000);
     assert.equal(notes.threads.size, 2);
+
+    // Finish writes only reviewer feedback and leaves the guide as it was.
+    rmSync(output, { force: true });
+    await v.commands.executeCommand('selfReview.finish');
+    assert.equal(r.guide, undefined, 'Finish ends the guided review');
+    assert.equal(notes.threads.size, 0, 'Ending the guide clears its threads');
+    const guided = core.parseReviewXml(output);
+    assert.deepEqual(
+      guided.comments.map((c) => [c.filePath, c.body, c.replies?.map((x) => x.body)]),
+      [['guided.ts', 'Is the tail tested?', ['Yes, in tail.test.ts.']]],
+    );
+    assert.equal(guided.reviewLevelComments.length, 0);
+    const xml = readFileSync(output, 'utf8');
+    for (const text of guideText) assert.ok(!xml.includes(text), 'Guide text in review.xml: ' + text);
+    execFileSync('xmllint', ['--noout', '--schema', schema, output]);
+    assert.ok(readFileSync(guidePath).equals(guideBytes), 'The guide file is unchanged');
+
+    // Check state lives only in the session: reopening starts over.
+    await openGuide(guidePath);
+    // Finish narrowed r.guide to undefined; read it again.
+    const reopened = r.guide as Review['guide'];
+    assert.ok(reopened && reopened !== guide, 'A new guide session');
+    assert.deepEqual(checkStates(), [
+      ['Is uppercase intended?', Unchecked],
+      ['Is line 2 tested?', Unchecked],
+    ]);
+    assert.deepEqual(reopened.progress(), { done: 0, total: 2 });
+    await r.end();
     console.log('Self Review guide navigation passed');
+
+    // An ordinary review survives guides that cannot open, and a valid guide
+    // that would replace it.
+    const otherPath = join(r.root, 'other.ts');
+    writeFileSync(otherPath, 'after\nmore\nordinary\n');
+    await repository.status();
+    await v.commands.executeCommand('workbench.action.closeAllEditors');
+    await v.commands.executeCommand('git.openChange', v.Uri.file(otherPath));
+    for (let i = 0; i < 60 && !(activeTab() instanceof v.TabInputTextDiff); i++) await delay(100);
+    const ordinary = await comment(v.Uri.file(otherPath), 2, 'Keep this ordinary comment.');
+    assert.deepEqual([r.base, r.right, r.guide], ['HEAD', undefined, undefined]);
+    const ordinaryThreads = new Map(api.ui.threads);
+    assert.equal(ordinaryThreads.size, 1);
+    const sha = guidedBase;
+    const refused: [string, string, RegExp][] = [
+      ['malformed.guide.xml', '<guide xmlns="urn:self-review-guide:v2"><group', /Invalid guide/],
+      [
+        'v1.guide.xml',
+        `<guide xmlns="urn:self-review-guide:v1" base-sha="${sha}" head-sha="${sha}"></guide>`,
+        /Invalid guide .*v2 schema/,
+      ],
+      [
+        'remote.guide.xml',
+        readFileSync(guidePath, 'utf8').replace(
+          /base-sha="\w+" head-sha="\w+"/,
+          `remote-url="https://github.com/o/r/pull/1" remote-base-sha="${sha}" remote-head-sha="${sha}"`,
+        ),
+        /PR\/MR snapshot/,
+      ],
+      ['review.guide.xml', '', /review is in progress/],
+    ];
+    for (const [name, xml, reason] of refused) {
+      const path = join(r.root, name);
+      if (xml) writeFileSync(path, xml);
+      notices.length = 0;
+      await openGuide(path);
+      assert.equal(notices.length, 1, name + ' reports one error');
+      assert.match(notices[0], reason);
+      assert.deepEqual([r.base, r.right, r.guide], ['HEAD', undefined, undefined], name);
+      assert.deepEqual(r.model.notes, [ordinary], name + ' keeps the comments');
+      assert.deepEqual([...api.ui.threads], [...ordinaryThreads], name + ' keeps the threads');
+    }
+    rmSync(output, { force: true });
+    await v.commands.executeCommand('selfReview.finish');
+    assert.equal(r.base, undefined, 'The ordinary review finished');
+    assert.deepEqual(
+      core.parseReviewXml(output).comments.map((c) => [c.filePath, c.body]),
+      [['other.ts', 'Keep this ordinary comment.']],
+    );
+    console.log('Self Review guide refusals passed');
+
+    // Uncommitted guides carry the fingerprint the guide skill computes.
+    const fingerprint = (args: string[], exclude: string[] = []) => {
+      const run = (cmd: string[]) => execFileSync('git', cmd, { cwd: r.root });
+      const parts = [
+        run([
+          ...['-c', 'core.quotePath=true', 'diff', '--no-color', '--no-ext-diff', '--no-textconv'],
+          ...['--binary', '--full-index', '--no-renames', '--diff-algorithm=myers', '-U3'],
+          ...['--src-prefix=a/', '--dst-prefix=b/', ...args],
+        ]),
+      ];
+      if (!args.includes('--staged'))
+        for (const path of run(['ls-files', '--others', '--exclude-standard', '-z'])
+          .toString()
+          .split('\0')
+          .filter((p) => p && !exclude.includes(join(r.root, p))))
+          parts.push(Buffer.from(String(run(['hash-object', '--', path])).trim() + ' ' + path + '\n'));
+      return createHash('sha256').update(Buffer.concat(parts)).digest('hex');
+    };
+    const uncommitted = (attributes: string) => `<?xml version="1.0" encoding="UTF-8"?>
+<guide xmlns="urn:self-review-guide:v2" ${attributes}>
+  <group name="Other">
+    <rationale>The only change.</rationale>
+    <slice path="other.ts"><description>Rewrites the file.</description></slice>
+  </group>
+</guide>`;
+    const head = git('rev-parse', 'HEAD');
+
+    // A staged guide compares the index, not the different file on disk.
+    writeFileSync(otherPath, 'staged\n');
+    git('add', 'other.ts');
+    writeFileSync(otherPath, 'on disk\n');
+    const stagedPath = join(r.root, 'staged.guide.xml');
+    writeFileSync(
+      stagedPath,
+      uncommitted(
+        `git-diff-args="--staged" base-sha="${head}" diff-fingerprint="${fingerprint(['--staged', head])}"`,
+      ),
+    );
+    notices.length = 0;
+    await openGuide(stagedPath);
+    assert.deepEqual([r.base, r.right], [head, ''], 'A staged guide compares the index');
+    const stagedTab = activeTab();
+    assert.ok(stagedTab instanceof v.TabInputTextDiff, 'A guide without overview opens its first slice');
+    assert.equal((await v.workspace.openTextDocument(stagedTab.modified)).getText(), 'staged\n');
+    assert.equal(
+      (await v.workspace.openTextDocument(stagedTab.original)).getText(),
+      blob(head, 'other.ts'),
+    );
+    assert.deepEqual([r.drift, notices], [false, []], 'A matching fingerprint does not warn');
+    await r.end();
+
+    // A working-tree guide warns once the tree changes, and keeps its comparison.
+    const treePath = join(r.root, 'tree.guide.xml');
+    writeFileSync(
+      treePath,
+      uncommitted(`base-sha="${head}" diff-fingerprint="${fingerprint([head], [treePath, output])}"`),
+    );
+    await openGuide(treePath);
+    assert.deepEqual([r.base, r.right], [head, undefined], 'A working-tree guide compares the disk');
+    assert.deepEqual([r.drift, notices], [false, []], 'A matching fingerprint does not warn');
+    const session = r.guide;
+    writeFileSync(otherPath, 'drifted\n');
+    await repository.status();
+    for (let i = 0; i < 50 && !r.drift; i++) await delay(100);
+    assert.ok(r.drift, 'The refresh found the drift');
+    assert.equal(notices.length, 1);
+    assert.ok(notices[0].includes(core.GUIDE_WORKING_TREE_CHANGED), notices[0]);
+    assert.deepEqual([r.base, r.right, r.guide], [head, undefined, session], 'The comparison stays');
+    assert.ok(
+      (await r.content(r.file('other.ts')!, 'new')).includes('drifted'),
+      'The refreshed review shows the current disk',
+    );
+    console.log('Self Review guide sources passed');
   } finally {
+    Object.assign(v.window, { showErrorMessage, showWarningMessage });
     await r.end();
   }
   assert.equal(api.guideNotes.threads.size, 0, 'Ending the guide clears its threads');
