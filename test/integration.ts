@@ -408,11 +408,15 @@ export async function run() {
   }
 
   // A guide opens its overview first, then steps through its slices in tree order.
-  writeFileSync(join(r.root, 'guided.ts'), 'one\ntwo\n');
+  // Two distant changes in one file belong to two chapters.
+  const numbered = Array.from({ length: 120 }, (_, i) => 'line ' + (i + 1));
+  writeFileSync(join(r.root, 'guided.ts'), numbered.join('\n') + '\n');
   git('add', 'guided.ts');
   git('commit', '-qm', 'Guided base');
   const guidedBase = git('rev-parse', 'HEAD');
-  writeFileSync(join(r.root, 'guided.ts'), 'one\nTWO\n');
+  numbered[1] = 'LINE 2';
+  numbered[99] = 'line 100 changed';
+  writeFileSync(join(r.root, 'guided.ts'), numbered.join('\n') + '\n');
   git('commit', '-qam', 'Guided head');
   const guidePath = join(r.root, 'review.guide.xml');
   writeFileSync(
@@ -422,8 +426,16 @@ export async function run() {
   <overview># Why it changed</overview>
   <group name="Casing">
     <rationale>Read the casing first.</rationale>
-    <slice path="guided.ts"><description>Uppercases the second line.</description>
+    <slice path="guided.ts" new-start="1" new-end="10"><description>Uppercases the second line.</description>
       <note line="2"><text>Shouting on purpose.</text><check>Is uppercase intended?</check></note>
+      <note line="2"><text>A second note on the same line.</text></note>
+      <note line="2" side="old"><text>The lowercase line goes.</text></note>
+    </slice>
+  </group>
+  <group name="Tail">
+    <rationale>Then the tail.</rationale>
+    <slice path="guided.ts"><description>Changes line 100.</description>
+      <note line="100"><text>The tail changes too.</text></note>
     </slice>
   </group>
 </guide>`,
@@ -449,12 +461,113 @@ export async function run() {
     assert.ok(diffTab instanceof v.TabInputTextDiff, 'Next stop opens a diff');
     assert.equal(diffTab.modified.fsPath, join(r.root, 'guided.ts'));
     assert.deepEqual(r.guide.current, { kind: 'slice', chapter: 0, slice: 0 });
+
+    // Guide notes are read-only threads on the side and line they anchor to.
+    const notes = api.guideNotes;
+    const sideOf = (u: v.Uri) =>
+      u.toString() === diffTab.original.toString()
+        ? 'left'
+        : u.toString() === diffTab.modified.toString()
+          ? 'right'
+          : u.toString();
+    const placed = () =>
+      [...notes.threads.values()].map((t) => [
+        sideOf(t.uri),
+        t.range?.start.line,
+        t.comments.map((c) => c.body),
+      ]);
+    assert.deepEqual(placed(), [
+      [
+        'right',
+        1,
+        ['Shouting on purpose.\n\n☐ Is uppercase intended?', 'A second note on the same line.'],
+      ],
+      ['left', 1, ['The lowercase line goes.']],
+    ]);
+    for (const t of notes.threads.values()) {
+      assert.equal(t.canReply, false);
+      assert.equal(t.collapsibleState, v.CommentThreadCollapsibleState.Expanded);
+    }
+    const inView = (line: number) =>
+      v.window.visibleTextEditors.some(
+        (e) =>
+          e.document.uri.toString() === diffTab.modified.toString() &&
+          e.visibleRanges.some((range) => range.start.line <= line && line <= range.end.line),
+      );
+    assert.ok(inView(0), 'The first slice opens at its first owned hunk');
+    shot('guide-first');
+
+    // Reviewer feedback keeps its own threads while guide threads come and go.
+    r.model.add('Is the tail tested?', 'question', 'guided.ts', { side: 'new', start: 100, end: 100 });
+    await delay(300);
+    const reviewer = new Map(api.ui.threads);
+    assert.equal(reviewer.size, 1);
+    const disposed = new Set<v.CommentThread>();
+    const spy = (t: v.CommentThread) => {
+      const dispose = t.dispose;
+      t.dispose = () => {
+        disposed.add(t);
+        dispose();
+      };
+    };
+    reviewer.forEach(spy);
+    const first = [...notes.threads.values()];
+    first.forEach(spy);
+
+    // The note's check action and the tree checkbox share one state.
+    const checkNode = () => {
+      const casing = (api.ui.getChildren() ?? []).find((n) => n.label === 'Casing');
+      return casing?.children?.[0]?.children?.find((n) => n.label === 'Is uppercase intended?');
+    };
+    assert.equal(checkNode()?.checkboxState, v.TreeItemCheckboxState.Unchecked);
+    assert.equal(first[0].comments[0].contextValue, 'guideCheck');
+    await v.commands.executeCommand('selfReview.guideCheck', first[0].comments[0]);
+    assert.equal(checkNode()?.checkboxState, v.TreeItemCheckboxState.Checked);
+    assert.equal(first[0].comments[0].contextValue, 'guideChecked');
+    assert.equal(disposed.size, 0, 'A check updates threads in place');
+    await v.commands.executeCommand('selfReview.guideUncheck', first[0].comments[0]);
+    assert.equal(checkNode()?.checkboxState, v.TreeItemCheckboxState.Unchecked);
+
+    // The next slice of the same diff moves focus and replaces the guide threads.
+    await v.commands.executeCommand('selfReview.guideNext');
+    await delay(1000);
+    assert.deepEqual(r.guide.current, { kind: 'slice', chapter: 1, slice: 0 });
+    assert.deepEqual(placed(), [['right', 99, ['The tail changes too.']]]);
+    assert.ok(
+      first.every((t) => disposed.has(t)),
+      'Threads of the previous slice are disposed',
+    );
+    assert.ok(inView(96), 'The tail slice reveals its hunk');
+    shot('guide-tail');
+
+    await v.commands.executeCommand('selfReview.guidePrevious');
+    await delay(1000);
     await v.commands.executeCommand('selfReview.guidePrevious');
     await delay(1000);
     assert.deepEqual(r.guide.current, { kind: 'overview' });
+    assert.equal(notes.threads.size, 0, 'The overview clears guide threads');
+
+    // A slice opened in a fresh diff still shows its own hunk, and closing the diff clears it.
+    await v.commands.executeCommand('workbench.action.closeAllEditors');
+    await v.commands.executeCommand('selfReview.openStop', r, { kind: 'slice', chapter: 1, slice: 0 });
+    await delay(1500);
+    assert.equal(notes.threads.size, 1);
+    assert.ok(inView(96), 'A fresh diff opens at the slice, not at the first change');
+    await v.commands.executeCommand('workbench.action.closeAllEditors');
+    await delay(500);
+    assert.equal(notes.threads.size, 0, 'Closing the diff clears guide threads');
+    assert.ok(
+      [...reviewer].every(([key, t]) => !disposed.has(t) && api.ui.threads.get(key) === t),
+      'Guide code leaves reviewer threads alone',
+    );
+    // The review ends below with this slice open.
+    await v.commands.executeCommand('selfReview.openStop', r, { kind: 'slice', chapter: 0, slice: 0 });
+    await delay(1000);
+    assert.equal(notes.threads.size, 2);
     console.log('Self Review guide navigation passed');
   } finally {
     await r.end();
   }
+  assert.equal(api.guideNotes.threads.size, 0, 'Ending the guide clears its threads');
   console.log('Self Review integration passed', v.version);
 }

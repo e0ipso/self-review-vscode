@@ -6,6 +6,8 @@ import { Review } from './review';
 import { readGuide } from './guide';
 import { Images } from './images';
 import { UI, Display, GuideOverviews } from './ui';
+import { GuideNotes, setCheck } from './guide-ui';
+import type { GuideComment } from './guide-ui';
 import { capture, fence, linesOf, mapLine, pathOf, shift, verify } from './model';
 import { gitRef, gitlensRef, load, pin, sourceFor, resolveSource } from './source';
 import type { Side } from './source';
@@ -62,10 +64,13 @@ export async function activate(context: v.ExtensionContext) {
   const images = new Images(join(storage, 'attachments'));
   const overviews = new GuideOverviews(reviews);
   const ui = new UI(reviews, controller, images, overviews);
+  // Guide notes live under their own controller, apart from reviewer threads.
+  const guideNotes = new GuideNotes(ui.onDidOpenStop);
   const register = (...items: v.Disposable[]) => context.subscriptions.push(...items);
   register(
     ui,
     controller,
+    guideNotes,
     images.register(),
     overviews,
     v.workspace.registerTextDocumentContentProvider('self-review-guide', overviews),
@@ -391,7 +396,11 @@ export async function activate(context: v.ExtensionContext) {
       await v.commands.executeCommand('selfReview.files.focus');
   });
   command('open', (r: Review, t: Parameters<UI['open']>[1]) => ui.open(r, t));
-  command('openStop', (r: Review, stop: Parameters<UI['openStop']>[1]) => ui.openStop(r, stop));
+  command('openStop', (r: Review, stop: Parameters<UI['openStop']>[1], note?: string) =>
+    ui.openStop(r, stop, note),
+  );
+  command('guideCheck', (c: GuideComment) => setCheck(c, true));
+  command('guideUncheck', (c: GuideComment) => setCheck(c, false));
   for (const [name, direction] of [
     ['guideNext', 1],
     ['guidePrevious', -1],
@@ -606,7 +615,7 @@ export async function activate(context: v.ExtensionContext) {
       }
     }),
   );
-  return { reviews, ui, submit, controller, images };
+  return { reviews, ui, submit, controller, images, guideNotes };
 }
 export async function deactivate() {
   await Promise.all(reviews.map((r) => r.deactivate()));

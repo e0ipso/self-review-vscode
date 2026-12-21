@@ -6,7 +6,7 @@ import {
   reconcileGuide,
 } from '@self-review/core';
 import type { GuideChapter, GuideChapterNote, GuideChapterSlice, GuideSource } from '@self-review/core';
-import type { DiffFile, DiffHunk, ReviewGuide } from '@self-review/types';
+import type { DiffFile, DiffHunk, DiffLine, GuideSide, ReviewGuide } from '@self-review/types';
 import { pathOf } from './model';
 
 /** A guide source this extension can load: a pinned commit pair, or staged or working-tree changes. */
@@ -68,6 +68,65 @@ function shows(hunk: DiffHunk, side: 'old' | 'new', line: number) {
 
 function checkable(notes: readonly GuideChapterNote[]) {
   return notes.filter((note) => note.check !== undefined).map((note) => note.id);
+}
+
+/** A 1-based line on one side of a diff. The old side is the left editor, the new side the right. */
+export interface GuideLine {
+  side: GuideSide;
+  line: number;
+}
+/** Guide notes that one editor line hosts, in guide order. */
+export interface GuideNoteGroup extends GuideLine {
+  notes: GuideChapterNote[];
+}
+/** Where a slice shows in the full-file diff. Lines are 1-based. */
+export interface SliceLayout {
+  /** The lines each owned hunk shows on each side, inclusive, in diff order. */
+  ranges: { side: GuideSide; start: number; end: number }[];
+  /** Where the slice opens: its first owned hunk, on the new side unless the file was deleted. */
+  first?: GuideLine;
+  /** Notes by the line that hosts them. A slice without hunks hosts none; the tree lists them. */
+  notes: GuideNoteGroup[];
+}
+
+const numberOn = (row: DiffLine, side: GuideSide) =>
+  side === 'old' ? row.oldLineNumber : row.newLineNumber;
+const other = (side: GuideSide): GuideSide => (side === 'old' ? 'new' : 'old');
+
+/**
+ * Maps a slice to editor lines. Core anchors a note to a diff row that shows
+ * its line on its side, so that line is the editor line. A note core could not
+ * anchor goes to the first line of the first owned hunk, on its side if that
+ * line exists there.
+ */
+export function layoutSlice({ file, parts, notes }: GuideChapterSlice): SliceLayout {
+  const rows = parts.map(({ hunkIndex, start, end }) => file.hunks[hunkIndex].lines.slice(start, end));
+  const ranges = rows.flatMap((part) =>
+    (['old', 'new'] as const).flatMap((side) => {
+      const lines = part.flatMap((row) => numberOn(row, side) ?? []);
+      return lines.length ? [{ side, start: lines[0], end: lines[lines.length - 1] }] : [];
+    }),
+  );
+  const head = rows[0] ?? [];
+  const top = head[0];
+  if (!top) return { ranges, notes: [] };
+  const firstOn = (side: GuideSide) => head.map((row) => numberOn(row, side)).find((n) => n !== null);
+  // The right editor shows in both diff layouts; it scrolls the left one with it.
+  // A hunk that only deletes lines opens at the new line before the deletion.
+  const first: GuideLine =
+    file.changeType === 'deleted'
+      ? { side: 'old', line: firstOn('old') ?? 1 }
+      : { side: 'new', line: firstOn('new') ?? Math.max(file.hunks[parts[0].hunkIndex].newStart, 1) };
+  const groups = new Map<string, GuideNoteGroup>();
+  for (const note of notes) {
+    const side = !note.fallbackToTop || numberOn(top, note.side) !== null ? note.side : other(note.side);
+    const line = note.fallbackToTop ? numberOn(top, side)! : note.line;
+    const key = side + ':' + line;
+    const group = groups.get(key) ?? { side, line, notes: [] };
+    group.notes.push(note);
+    groups.set(key, group);
+  }
+  return { ranges, first, notes: [...groups.values()] };
 }
 
 /**

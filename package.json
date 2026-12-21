@@ -150,6 +150,18 @@
         "enablement": "selfReview.guided"
       },
       {
+        "command": "selfReview.guideCheck",
+        "title": "Mark Check Done",
+        "category": "Self Review",
+        "icon": "$(pass)"
+      },
+      {
+        "command": "selfReview.guideUncheck",
+        "title": "Mark Check Not Done",
+        "category": "Self Review",
+        "icon": "$(pass-filled)"
+      },
+      {
         "command": "selfReview.openWorkingFile",
         "title": "Open Working File",
         "category": "Self Review",
@@ -355,6 +367,14 @@
         {
           "command": "selfReview.guideNext",
           "when": "selfReview.guided"
+        },
+        {
+          "command": "selfReview.guideCheck",
+          "when": "false"
+        },
+        {
+          "command": "selfReview.guideUncheck",
+          "when": "false"
         }
       ],
       "comments/comment/title": [
@@ -371,6 +391,16 @@
         {
           "command": "selfReview.apply",
           "when": "commentController == selfReview && comment == selfReviewApply",
+          "group": "inline@1"
+        },
+        {
+          "command": "selfReview.guideCheck",
+          "when": "commentController == selfReviewGuide && comment == guideCheck",
+          "group": "inline@1"
+        },
+        {
+          "command": "selfReview.guideUncheck",
+          "when": "commentController == selfReviewGuide && comment == guideChecked",
           "group": "inline@1"
         }
       ],

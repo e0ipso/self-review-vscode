@@ -8,7 +8,8 @@ import * as core from '@self-review/core';
 import { capture, exportNote, mapLine, Note, shift, verify } from '../src/model';
 import { gitRef, gitlensRef, sourceFor, resolveSource, load } from '../src/source';
 import { Review } from '../src/review';
-import { GuideSession, readGuide } from '../src/guide';
+import { GuideSession, layoutSlice, readGuide } from '../src/guide';
+import type { GuideStop } from '../src/guide';
 import type { DiffFile, ReviewGuide } from '@self-review/types';
 
 const dirs: string[] = [];
@@ -463,6 +464,171 @@ it('tracks the current guide stop and steps through the reading order', () => {
   expect(session.current).toBeUndefined();
 });
 
+type Row = [type: 'context' | 'addition' | 'deletion', old: number | null, new: number | null];
+/** A diff file whose hunks list their rows; hunk coordinates come from the rows. */
+function rowsFile(path: string, changeType: DiffFile['changeType'], ...hunks: Row[][]): DiffFile {
+  return {
+    oldPath: changeType === 'added' ? '' : path,
+    newPath: changeType === 'deleted' ? '' : path,
+    changeType,
+    isBinary: false,
+    hunks: hunks.map((rows) => {
+      const olds = rows.flatMap(([, o]) => (o === null ? [] : [o]));
+      const news = rows.flatMap(([, , n]) => (n === null ? [] : [n]));
+      return {
+        header: '@@',
+        oldStart: olds[0] ?? 0,
+        oldLines: olds.length,
+        newStart: news[0] ?? 0,
+        newLines: news.length,
+        lines: rows.map(([type, oldLineNumber, newLineNumber]) => ({
+          type,
+          oldLineNumber,
+          newLineNumber,
+          content: '',
+        })),
+      };
+    }),
+  };
+}
+
+it('maps owned hunks and guide notes to editor lines on the side they belong to', () => {
+  const note = (line: number, text: string, side: 'old' | 'new' = 'new', check?: string) => ({
+    line,
+    side,
+    text,
+    check,
+  });
+  const price = rowsFile(
+    'price.ts',
+    'modified',
+    [
+      ['context', 1, 1],
+      ['deletion', 2, null],
+      ['addition', null, 2],
+      ['context', 3, 3],
+    ],
+    [
+      ['context', 20, 20],
+      ['context', 21, 21],
+      ['addition', null, 22],
+      ['context', 22, 23],
+    ],
+  );
+  const gone = rowsFile('gone.ts', 'deleted', [
+    ['deletion', 1, null],
+    ['deletion', 2, null],
+  ]);
+  const added = rowsFile('added.ts', 'added', [
+    ['addition', null, 1],
+    ['addition', null, 2],
+  ]);
+  const binary: DiffFile = { ...guideFile('logo.png'), isBinary: true };
+  const guide: ReviewGuide = {
+    groups: [
+      {
+        name: 'Casing',
+        rationale: 'Why',
+        slices: [
+          {
+            path: 'price.ts',
+            description: 'Casing',
+            newLines: { start: 1, end: 5 },
+            notes: [
+              note(2, 'Uppercase', 'new', 'Intended?'),
+              note(2, 'Same line'),
+              note(2, 'Removed lowercase', 'old'),
+              note(99, 'Stale line'),
+            ],
+          },
+          { path: 'gone.ts', description: 'Deletes it', notes: [note(5, 'Why delete?')] },
+          {
+            path: 'added.ts',
+            description: 'Adds it',
+            notes: [note(1, 'Old side of a new file', 'old')],
+          },
+          { path: 'logo.png', description: 'The logo', notes: [note(1, 'No line hosts me')] },
+        ],
+      },
+      {
+        name: 'Tail',
+        rationale: 'Why',
+        slices: [{ path: 'price.ts', description: 'The tail', notes: [note(22, 'Added line')] }],
+      },
+    ],
+  };
+  const session = new GuideSession({
+    path: '/repo/g.xml',
+    guide,
+    source: committed,
+    files: [price, gone, added, binary],
+  });
+  const layout = (chapter: number, slice: number) =>
+    layoutSlice(session.slice({ kind: 'slice', chapter, slice })!);
+  const texts = (l: ReturnType<typeof layout>) =>
+    l.notes.map((g) => [g.side, g.line, g.notes.map((n) => n.text)]);
+
+  // Both sides of the first hunk; the slice opens at its first new line.
+  const top = layout(0, 0);
+  expect(top.ranges).toEqual([
+    { side: 'old', start: 1, end: 3 },
+    { side: 'new', start: 1, end: 3 },
+  ]);
+  expect(top.first).toEqual({ side: 'new', line: 1 });
+  // Notes at one anchor share it; old-side notes stay on the old side; a stale
+  // note goes to the first line of the first owned hunk.
+  expect(texts(top)).toEqual([
+    ['new', 2, ['Uppercase', 'Same line']],
+    ['old', 2, ['Removed lowercase']],
+    ['new', 1, ['Stale line']],
+  ]);
+  expect(top.notes[2].notes[0].fallbackToTop).toBe(true);
+
+  // The same file in another chapter: only the hunk that chapter owns.
+  const tail = layout(1, 0);
+  expect(tail.ranges).toEqual([
+    { side: 'old', start: 20, end: 22 },
+    { side: 'new', start: 20, end: 23 },
+  ]);
+  expect(tail.first).toEqual({ side: 'new', line: 20 });
+  expect(texts(tail)).toEqual([['new', 22, ['Added line']]]);
+
+  // A deleted file opens on the old side and hosts a fallback note there.
+  const deleted = layout(0, 1);
+  expect(deleted.ranges).toEqual([{ side: 'old', start: 1, end: 2 }]);
+  expect(deleted.first).toEqual({ side: 'old', line: 1 });
+  expect(texts(deleted)).toEqual([['old', 1, ['Why delete?']]]);
+
+  // An added file has no old side, so an old-side note falls back to the new side.
+  const addedLayout = layout(0, 2);
+  expect(addedLayout.ranges).toEqual([{ side: 'new', start: 1, end: 2 }]);
+  expect(texts(addedLayout)).toEqual([['new', 1, ['Old side of a new file']]]);
+
+  // No line can host a note of a slice without hunks; the tree shows it instead.
+  const image = layout(0, 3);
+  expect(image).toEqual({ ranges: [], first: undefined, notes: [] });
+
+  // A hunk that only deletes lines (git: @@ -5,2 +4,0 @@) opens at the new line before them.
+  const cut = rowsFile('cut.ts', 'modified', [
+    ['deletion', 5, null],
+    ['deletion', 6, null],
+  ]);
+  cut.hunks[0].newStart = 4;
+  const only = new GuideSession({
+    path: '/repo/g.xml',
+    guide: {
+      groups: [
+        { name: 'Cut', rationale: 'Why', slices: [{ path: 'cut.ts', description: 'Cuts', notes: [] }] },
+      ],
+    },
+    source: committed,
+    files: [cut],
+  });
+  const cutLayout = layoutSlice(only.slice({ kind: 'slice', chapter: 0, slice: 0 })!);
+  expect(cutLayout.ranges).toEqual([{ side: 'old', start: 5, end: 6 }]);
+  expect(cutLayout.first).toEqual({ side: 'new', line: 4 });
+});
+
 /** Just enough of the vscode module to build the review tree. */
 function treeVscode() {
   class TreeItem {
@@ -600,6 +766,352 @@ it('shows guided reviews as an overview, chapters and slices, and leaves other r
   } finally {
     vi.doUnmock('vscode');
   }
+});
+
+type FakeUri = {
+  scheme: string;
+  path: string;
+  fsPath: string;
+  query: string;
+  toString(): string;
+  with(c: object): FakeUri;
+};
+type Line = { line: number };
+type FakeRange = { start: Line; end: Line };
+type FakeComment = {
+  body: string;
+  mode: number;
+  author: { name: string };
+  label?: string;
+  contextValue?: string;
+};
+type FakeThread = {
+  uri: FakeUri;
+  range: FakeRange;
+  comments: readonly FakeComment[];
+  canReply?: boolean;
+  collapsibleState?: number;
+  label?: string;
+  disposed: boolean;
+};
+type FakeDecoration = { disposed: boolean };
+/** Just enough of the vscode module to show guide notes in fake editors and tabs. */
+function guideVscode() {
+  const emitter = <T>() => {
+    const listeners = new Set<(e: T) => void>();
+    return {
+      event: (listener: (e: T) => void) => {
+        listeners.add(listener);
+        return { dispose: () => void listeners.delete(listener) };
+      },
+      fire: (e: T) => listeners.forEach((listener) => listener(e)),
+    };
+  };
+  class Range {
+    start: Line;
+    end: Line;
+    constructor(startLine: number, _sc: number, endLine: number) {
+      this.start = { line: startLine };
+      this.end = { line: endLine };
+    }
+  }
+  class Selection extends Range {}
+  class ThemeColor {
+    constructor(public id: string) {}
+  }
+  class TabInputTextDiff {
+    constructor(
+      public original: FakeUri,
+      public modified: FakeUri,
+    ) {}
+  }
+  const uri = (fields: { scheme: string; path: string; query?: string }): FakeUri => {
+    const value = { query: '', ...fields, fsPath: fields.path };
+    return {
+      ...value,
+      toString: () => value.scheme + ':' + value.path + '?' + value.query,
+      with: (change: object) => uri({ ...value, ...change }),
+    };
+  };
+  const threads: FakeThread[] = [];
+  const controller = (id: string) => ({
+    id,
+    createCommentThread: (at: FakeUri, range: FakeRange, comments: FakeComment[]) => {
+      const thread = {
+        uri: at,
+        range,
+        comments,
+        disposed: false,
+        dispose: () => void (thread.disposed = true),
+      };
+      threads.push(thread);
+      return thread;
+    },
+    dispose() {},
+  });
+  const decorations: FakeDecoration[] = [];
+  const editor = (at: FakeUri) => {
+    const fake = {
+      document: { uri: at },
+      selection: undefined as FakeRange | undefined,
+      painted: new Map<FakeDecoration, FakeRange[]>(),
+      revealed: [] as number[],
+      setDecorations: (type: FakeDecoration, ranges: FakeRange[]) => void fake.painted.set(type, ranges),
+      revealRange: (range: FakeRange) => void fake.revealed.push(range.start.line),
+    };
+    return fake;
+  };
+  const state = {
+    editors: [] as ReturnType<typeof editor>[],
+    tabs: [] as { input: unknown }[],
+    sideBySide: true,
+    messages: [] as string[],
+  };
+  const visible = emitter<void>(),
+    tabs = emitter<void>();
+  const vscode = {
+    Range,
+    Selection,
+    ThemeColor,
+    TabInputTextDiff,
+    CommentMode: { Editing: 0, Preview: 1 },
+    CommentThreadCollapsibleState: { Collapsed: 0, Expanded: 1 },
+    TextEditorRevealType: { Default: 0, InCenter: 1, InCenterIfOutsideViewport: 2, AtTop: 3 },
+    OverviewRulerLane: { Left: 1 },
+    Uri: { file: (path: string) => uri({ scheme: 'file', path }), from: uri },
+    comments: { createCommentController: controller },
+    window: {
+      get visibleTextEditors() {
+        return state.editors;
+      },
+      onDidChangeVisibleTextEditors: visible.event,
+      tabGroups: {
+        get all() {
+          return [{ tabs: state.tabs }];
+        },
+        onDidChangeTabs: tabs.event,
+      },
+      createTextEditorDecorationType: () => {
+        const type = { disposed: false, dispose: () => void (type.disposed = true) };
+        decorations.push(type);
+        return type;
+      },
+      showInformationMessage: (message: string) => {
+        state.messages.push(message);
+        return Promise.resolve(undefined);
+      },
+    },
+    workspace: { getConfiguration: () => ({ get: () => state.sideBySide }) },
+  };
+  return {
+    vscode,
+    state,
+    threads,
+    decorations,
+    editor,
+    controller,
+    emitter,
+    TabInputTextDiff,
+    visibleChanged: () => visible.fire(),
+    tabsChanged: () => tabs.fire(),
+  };
+}
+
+it('shows the open slice as read-only guide threads and decorations, and clears them when it closes', async () => {
+  const fake = guideVscode();
+  vi.resetModules();
+  vi.doMock('vscode', () => fake.vscode);
+  try {
+    const { GuideNotes, setCheck } = await import('../src/guide-ui');
+    const { sides } = await import('../src/ui');
+    const note = (line: number, text: string, side: 'old' | 'new' = 'new', check?: string) => ({
+      line,
+      side,
+      text,
+      check,
+    });
+    const price = rowsFile(
+      'price.ts',
+      'modified',
+      [
+        ['context', 1, 1],
+        ['deletion', 2, null],
+        ['addition', null, 2],
+        ['context', 3, 3],
+      ],
+      [
+        ['context', 20, 20],
+        ['context', 21, 21],
+        ['addition', null, 22],
+        ['context', 22, 23],
+      ],
+    );
+    const guide: ReviewGuide = {
+      groups: [
+        {
+          name: 'Casing',
+          rationale: 'Why',
+          slices: [
+            {
+              path: 'price.ts',
+              description: 'Casing',
+              newLines: { start: 1, end: 5 },
+              notes: [
+                note(2, 'Uppercase', 'new', 'Intended?'),
+                note(2, '<img src=x> [run](command:workbench.action.quit)'),
+                note(2, 'Removed lowercase', 'old'),
+                note(99, 'Stale line'),
+              ],
+            },
+          ],
+        },
+        {
+          name: 'Tail',
+          rationale: 'Why',
+          slices: [{ path: 'price.ts', description: 'The tail', notes: [note(22, 'Added line')] }],
+        },
+      ],
+    };
+    const session = new GuideSession({ path: '/repo/g.xml', guide, source: committed, files: [price] });
+    const review = { root: '/repo', base: 'a'.repeat(40), right: 'b'.repeat(40), guide: session };
+    // The editors and the tab show the URIs the slice opens.
+    const [leftUri, rightUri] = sides(review as unknown as Review, price) as unknown as FakeUri[];
+    const [left, right] = [String(leftUri), String(rightUri)];
+    const leftEditor = fake.editor(leftUri),
+      rightEditor = fake.editor(rightUri);
+    fake.state.editors.push(leftEditor, rightEditor);
+    const tab = { input: new fake.TabInputTextDiff(leftUri, rightUri) };
+    fake.state.tabs.push(tab);
+    const reviewer = fake
+      .controller('selfReview')
+      .createCommentThread(rightUri, new fake.vscode.Range(1, 0, 1), []);
+
+    const stops = fake.emitter<StopOpenedLike>();
+    const notes = new GuideNotes(stops.event as never);
+    const top = { kind: 'slice', chapter: 0, slice: 0 } as const,
+      tail = { kind: 'slice', chapter: 1, slice: 0 } as const;
+    const open = (stop: GuideStop, focus?: string) => stops.fire({ review, stop, note: focus });
+    const shown = () => [...notes.threads.values()] as unknown as FakeThread[];
+    const place = () =>
+      shown().map((t) => [
+        String(t.uri) === left ? 'left' : String(t.uri) === right ? 'right' : String(t.uri),
+        t.range.start.line,
+        t.comments.map((c) => c.body),
+      ]);
+    const painted = (editor: ReturnType<typeof fake.editor>) =>
+      editor.painted.get(fake.decorations.at(-1)!)?.map((r) => [r.start.line, r.end.line]);
+
+    open(top);
+    // Notes sit on their side at the zero-based editor line; bodies stay plain strings.
+    expect(place()).toEqual([
+      ['right', 1, ['Uppercase\n\n☐ Intended?', '<img src=x> [run](command:workbench.action.quit)']],
+      ['left', 1, ['Removed lowercase']],
+      ['right', 0, ['Stale line']],
+    ]);
+    for (const t of shown()) {
+      expect([t.canReply, t.collapsibleState, t.label]).toEqual([false, 1, 'Review guide']);
+      for (const c of t.comments) expect([typeof c.body, c.mode]).toEqual(['string', 1]);
+    }
+    const [checkable, plain] = shown()[0].comments;
+    expect([checkable.contextValue, plain.contextValue]).toEqual(['guideCheck', undefined]);
+    expect(shown()[2].comments[0].label).toBe('Line 99 (new) not shown');
+    // Owned ranges are decorated on both sides; the slice opens at its first owned line.
+    expect(painted(leftEditor)).toEqual([[0, 2]]);
+    expect(painted(rightEditor)).toEqual([[0, 2]]);
+    expect(rightEditor.revealed).toEqual([0]);
+    expect(rightEditor.selection?.start.line).toBe(0);
+    expect(fake.state.messages).toEqual([]);
+
+    // The check action toggles the session and updates the same threads.
+    const first = shown();
+    const id = session.slice(top)!.notes[0].id;
+    setCheck(checkable as never, true);
+    setCheck(shown()[0].comments[0] as never, true);
+    expect(session.isChecked(id)).toBe(true);
+    expect(shown().every((t, i) => t === first[i] && !t.disposed)).toBe(true);
+    expect(shown()[0].comments[0].contextValue).toBe('guideChecked');
+    expect(shown()[0].comments[0].body).toBe('Uppercase\n\n☑ Intended?');
+    session.toggle(id);
+    expect(shown()[0].comments[0].contextValue).toBe('guideCheck');
+
+    // Another slice of the same file replaces threads, decorations and focus.
+    const firstDecoration = fake.decorations.at(-1)!;
+    open(tail);
+    expect(first.every((t) => t.disposed)).toBe(true);
+    expect(firstDecoration.disposed).toBe(true);
+    expect(place()).toEqual([['right', 21, ['Added line']]]);
+    expect(painted(leftEditor)).toEqual([[19, 21]]);
+    expect(painted(rightEditor)).toEqual([[19, 22]]);
+    expect(rightEditor.revealed.at(-1)).toBe(19);
+
+    // A note picked in the tree opens its slice at the note, here on the left.
+    open(top, session.slice(top)!.notes[2].id);
+    expect(leftEditor.revealed.at(-1)).toBe(1);
+
+    // Inline diffs hide the left side: one notice for slices with old-side notes.
+    fake.state.sideBySide = false;
+    open(tail);
+    open(top);
+    open(top);
+    expect(fake.state.messages).toHaveLength(1);
+    expect(fake.state.messages[0]).toMatch(/side by side/);
+
+    // Editors that appear later get the decorations and the pending focus.
+    fake.state.editors.length = 0;
+    open(tail);
+    expect(rightEditor.revealed.at(-1)).toBe(0);
+    fake.state.editors.push(leftEditor, rightEditor);
+    fake.visibleChanged();
+    expect(painted(rightEditor)).toEqual([[19, 22]]);
+    expect(rightEditor.revealed.at(-1)).toBe(19);
+    // The focus moves once; later editor changes leave the cursor alone.
+    const reveals = rightEditor.revealed.length;
+    fake.visibleChanged();
+    expect(rightEditor.revealed).toHaveLength(reveals);
+
+    // Leaving the slice: the overview, closing its diff, or ending the session.
+    const cleared = () => {
+      expect(notes.threads.size).toBe(0);
+      expect(fake.threads.filter((t) => t !== reviewer).every((t) => t.disposed)).toBe(true);
+      expect(fake.decorations.every((d) => d.disposed)).toBe(true);
+    };
+    open({ kind: 'overview' });
+    cleared();
+    open(top);
+    fake.state.tabs.length = 0;
+    fake.tabsChanged();
+    cleared();
+    fake.state.tabs.push(tab);
+    open(top);
+    session.rebuild([price]);
+    expect(notes.threads.size).toBe(3);
+    review.guide = undefined as never;
+    session.end();
+    cleared();
+    expect(reviewer.disposed).toBe(false);
+    notes.dispose();
+  } finally {
+    vi.doUnmock('vscode');
+  }
+});
+type StopOpenedLike = { review: unknown; stop: GuideStop; note?: string };
+
+it('scopes comment menus to their controller so guide notes offer only the check actions', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const menus = manifest.contributes.menus as Record<string, { command: string; when: string }[]>;
+  const entries = Object.entries(menus)
+    .filter(([menu]) => menu.startsWith('comments/'))
+    .flatMap(([menu, items]) => items.map((item) => ({ menu, ...item })));
+  for (const entry of entries)
+    expect(entry.when).toMatch(/^commentController == selfReview(Guide)?( |$)/);
+  expect(
+    entries
+      .filter((entry) => /^commentController == selfReviewGuide( |$)/.test(entry.when))
+      .map((entry) => [entry.menu, entry.command]),
+  ).toEqual([
+    ['comments/comment/title', 'selfReview.guideCheck'],
+    ['comments/comment/title', 'selfReview.guideUncheck'],
+  ]);
 });
 
 function guideXml(provenance: string) {

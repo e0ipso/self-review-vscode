@@ -53,6 +53,8 @@ export class GuideOverviews implements v.TextDocumentContentProvider {
 export interface StopOpened {
   review: Review;
   stop: GuideStop;
+  /** The guide note to show instead of the slice's first owned hunk. */
+  note?: string;
 }
 function node(label: string, icon: string, children?: Node[]): Node {
   const item: Node = new v.TreeItem(
@@ -147,10 +149,10 @@ export class UI implements v.TreeDataProvider<Node> {
   }
   /** Tree nodes of a guided review: the overview, then each chapter with its slices. */
   private chapters(r: Review, guide: GuideSession, comment: (n: Note) => Node) {
-    const open = (stop: GuideStop) => ({
+    const open = (stop: GuideStop, note?: string) => ({
       command: 'selfReview.openStop',
       title: 'Open',
-      arguments: [r, stop],
+      arguments: [r, stop, note],
     });
     const feedback = new Map<number, Node[]>(),
       unplaced: Node[] = [];
@@ -175,7 +177,7 @@ export class UI implements v.TreeDataProvider<Node> {
         // A note the editor cannot host, or one with a check, gets its own entry.
         const notes = slice.notes
           .filter((n) => n.check !== undefined || (n.fallbackToTop && !slice.hunkIndexes.length))
-          .map((n) => this.guideNote(guide, n, open(stop)));
+          .map((n) => this.guideNote(guide, n, open(stop, n.id)));
         const item = node(pathOf(slice.file), 'file', [
           ...notes,
           ...(feedback.get(guide.indexOf(stop)) ?? []),
@@ -393,15 +395,15 @@ export class UI implements v.TreeDataProvider<Node> {
   /**
    * Opens one stop of a guided review and makes it current. The overview opens
    * in the Markdown preview; a slice opens the side-by-side diff of its file.
-   * `onDidOpenStop` then fires so slice focus can follow.
+   * `onDidOpenStop` then fires so slice focus can follow, at `note` when given.
    */
-  async openStop(r: Review, stop: GuideStop) {
+  async openStop(r: Review, stop: GuideStop, note?: string) {
     if (!r.guide?.visit(stop)) return;
     if (stop.kind === 'overview') {
       this.overviews?.refresh(r);
       await v.commands.executeCommand('markdown.showPreview', overviewUri(r));
     } else await this.open(r, r.guide.slice(stop)!.file);
-    this.stopOpened.fire({ review: r, stop });
+    this.stopOpened.fire({ review: r, stop, note });
   }
   dispose() {
     this.tree.dispose();
