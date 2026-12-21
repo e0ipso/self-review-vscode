@@ -367,7 +367,12 @@ export async function activate(context: v.ExtensionContext) {
         await v.commands.executeCommand('selfReview.files.focus');
     },
   );
-  command('copyApplyPrompt', copySavedReviewPrompt);
+  command('copyApplyPrompt', (uri?: v.Uri) =>
+    copySavedReviewPrompt(
+      api.repositories.map((x) => x.rootUri.fsPath),
+      uri,
+    ),
+  );
   command('resume', async () => {
     const r = await choose();
     if (!r) return;
@@ -512,7 +517,7 @@ export async function activate(context: v.ExtensionContext) {
       )
         return;
       if (dirty().length) throw Error('Files changed during Finish. Save them and try again.');
-      await copyApplyPrompt(await r.publish(), true);
+      await copyApplyPrompt(await r.publish(), [r.root], true);
     } finally {
       r.busy = false;
     }
