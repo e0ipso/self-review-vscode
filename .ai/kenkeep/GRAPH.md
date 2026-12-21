@@ -1,11 +1,11 @@
 ---
 schema_version: 3
-nodes_hash: 'sha256:4da6182423594622f95f61c021d85afcde228a5717ad8008ec36e95018067335'
-node_count: 21
+nodes_hash: 'sha256:c4e5fd91a6edd688f3319f2b19054f88fff323054968a92d244147163f001dd5'
+node_count: 23
 ---
 # kenkeep Graph
 
-Total nodes: 21
+Total nodes: 23
 
 ## map-anchors-and-stale-comments
 
@@ -87,6 +87,15 @@ Total nodes: 21
 - **path:** comments/practice-comment-model-is-source-of-truth.md
 - **tags:** comments, architecture
 - **derived_from:** PRD.md
+
+## practice-keep-readme-md-marketing-focused-put-developer-material-in-contributing-md
+
+- **kind:** practice
+- **title:** Keep README.md marketing-focused; put developer material in CONTRIBUTING.md
+- **path:** extension/practice-keep-readme-md-marketing-focused-put-developer-material-in-contributing-md.md
+- **tags:** docs, readme, marketing
+- **relates_to:** practice-minimum-vscode-version
+- **derived_from:** 9655a597-9e92-4837-8fda-abbbf210a545:practice:0
 
 ## practice-key-thread-caches-on-full-uri
 
@@ -176,3 +185,12 @@ Total nodes: 21
 - **path:** review/practice-use-core-for-review-work.md
 - **tags:** core, architecture
 - **derived_from:** PRD.md
+
+## practice-use-repository-relative-review-paths-in-the-apply-prompt
+
+- **kind:** practice
+- **title:** Use repository-relative review paths in the apply prompt
+- **path:** review/practice-use-repository-relative-review-paths-in-the-apply-prompt.md
+- **tags:** apply, clipboard, paths, ux
+- **relates_to:** map-review-lifecycle-and-widening, map-core-api-surface
+- **derived_from:** 0f49336c-59eb-4289-94d6-a0ebc07d4824:practice:0

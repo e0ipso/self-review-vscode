@@ -40,8 +40,8 @@ _None._
 ### #attachments
 - Open [**Store image attachments in workspace storage, not the repository**](practice-store-attachments-in-workspace-storage.md) — VS Code renders local images only from specific roots, so attachments live under context.storageUri.
 ### #diff
-- Open [**Open diffs side by side; inline mode blocks original-side comments**](practice-original-side-comments-need-side-by-side.md) — VS Code disables original-side commenting in inline diff mode, so open diffs with renderSideBySide true.
 - Open [**Review lifecycle, source widening and diff reloads**](../review/map-review-lifecycle-and-widening.md) — How a review starts, widens its single git diff base, reloads the authoritative diff, and finishes.
+- Open [**Open diffs side by side; inline mode blocks original-side comments**](practice-original-side-comments-need-side-by-side.md) — VS Code disables original-side commenting in inline diff mode, so open diffs with renderSideBySide true.
 - Open [**VS Code git diff URI pairs and how they map to a diff base**](../review/map-vscode-git-diff-uris.md) — Which URI pair the built-in git extension opens for each SCM view, and what base each implies.
 ### #images
 - Open [**Store image attachments in workspace storage, not the repository**](practice-store-attachments-in-workspace-storage.md) — VS Code renders local images only from specific roots, so attachments live under context.storageUri.
