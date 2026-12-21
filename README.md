@@ -4,15 +4,15 @@
 
 Leave comments in the diff, reply to AI findings, and apply suggested fixes. When you finish, Self Review exports one validated `review.xml` that you hand back to your agent.
 
-[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=e0ipso.self-review-vscode) · [Open VSX](https://open-vsx.org/extension/e0ipso/self-review-vscode) · [Watch the walkthrough](#see-it-in-two-minutes)
+[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=e0ipso.self-review-vscode) · [Open VSX](https://open-vsx.org/extension/e0ipso/self-review-vscode) · [Watch the walkthrough](#see-it-in-three-minutes)
 
 ![An AI finding with a suggested fix and the reviewer's reply, inside a native VS Code diff](screenshots/review.png)
 
-## See it in two minutes
+## See it in three minutes
 
-[![Play the 2-minute walkthrough](screenshots/walkthrough.png)](https://cdn.jsdelivr.net/gh/e0ipso/self-review-vscode@main/self-review-demo.mp4)
+[![Watch three ways to review AI changes in VS Code](screenshots/self-review-promo.jpg)](https://cdn.jsdelivr.net/gh/e0ipso/self-review-vscode@main/self-review-promo.mp4)
 
-Start a review, check an AI finding against its callers, and apply a suggested fix. [Open the video (MP4, 2:22)](https://cdn.jsdelivr.net/gh/e0ipso/self-review-vscode@main/self-review-demo.mp4)
+An agent adds free shipping on orders over $50. Watch a reviewer inspect the diff, challenge AI findings, and follow a guide to uncover a surprise $5 fee at checkout. [Open the video (MP4, 3:00)](https://cdn.jsdelivr.net/gh/e0ipso/self-review-vscode@main/self-review-promo.mp4)
 
 ## Why review in your editor
 
