@@ -1,4 +1,5 @@
-const { runTests } = require('@vscode/test-electron');
+const { setTimeout: delay } = require('node:timers/promises');
+const { downloadAndUnzipVSCode, runTests } = require('@vscode/test-electron');
 const fs = require('node:fs'),
   path = require('node:path'),
   os = require('node:os'),
@@ -40,25 +41,43 @@ fs.writeFileSync(
     'workbench.tips.enabled': false,
   }),
 );
-runTests({
-  version: process.env.VSCODE_VERSION || 'stable',
-  vscodeExecutablePath: process.env.CODE_BIN,
-  extensionDevelopmentPath: process.env.EXTENSION_PATH || process.cwd(),
-  extensionTestsPath: path.resolve('dist/integration.js'),
-  launchArgs: [
-    root,
-    '--user-data-dir=' + user,
-    '--extensions-dir=' + path.join(tmp, 'extensions'),
-    '--disable-workspace-trust',
-    '--skip-welcome',
-    '--skip-release-notes',
-    '--disable-gpu',
-    '--ozone-platform=x11',
-    '--no-sandbox',
-    '--disable-updates',
-    '--disable-telemetry',
-  ],
-})
+// test-electron retries archive downloads, but version lookup happens before that loop.
+async function resolveEditor() {
+  if (process.env.CODE_BIN) return process.env.CODE_BIN;
+  const version = process.env.VSCODE_VERSION || 'stable';
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await downloadAndUnzipVSCode(version);
+    } catch (error) {
+      const transient = ['ETIMEDOUT', 'ECONNRESET', 'ENETUNREACH', 'EAI_AGAIN'];
+      if (attempt >= 3 || !transient.includes(error.code)) throw error;
+      console.warn(`VS Code ${version} lookup failed (${error.code}), retrying...`);
+      await delay(1000 * attempt);
+    }
+  }
+}
+
+resolveEditor()
+  .then((vscodeExecutablePath) =>
+    runTests({
+      vscodeExecutablePath,
+      extensionDevelopmentPath: process.env.EXTENSION_PATH || process.cwd(),
+      extensionTestsPath: path.resolve('dist/integration.js'),
+      launchArgs: [
+        root,
+        '--user-data-dir=' + user,
+        '--extensions-dir=' + path.join(tmp, 'extensions'),
+        '--disable-workspace-trust',
+        '--skip-welcome',
+        '--skip-release-notes',
+        '--disable-gpu',
+        '--ozone-platform=x11',
+        '--no-sandbox',
+        '--disable-updates',
+        '--disable-telemetry',
+      ],
+    }),
+  )
   .then(() => fs.rmSync(tmp, { recursive: true }))
   .catch((e) => {
     console.error(e);
