@@ -272,10 +272,26 @@ it('reports a saved review even when the clipboard is unavailable', async () => 
   }));
   try {
     const { copyApplyPrompt } = await import('../src/commands');
-    await copyApplyPrompt('/tmp/review.xml', true);
+    await copyApplyPrompt('/tmp/review.xml', [], true);
     expect(showWarningMessage).toHaveBeenCalledWith(
-      'Review saved to /tmp/review.xml. Could not copy the apply prompt to the clipboard.',
+      'Could not copy the apply prompt to the clipboard. Review saved to /tmp/review.xml.',
     );
+  } finally {
+    vi.doUnmock('vscode');
+  }
+});
+
+it('makes apply prompt paths relative to the deepest repository that contains them', async () => {
+  vi.resetModules();
+  vi.doMock('vscode', () => ({}));
+  try {
+    const { promptPath } = await import('../src/commands');
+    expect(promptPath('/repo/out/review.xml', ['/repo'])).toBe('out/review.xml');
+    expect(promptPath('/repo/sub/review.xml', ['/repo', '/repo/sub'])).toBe('review.xml');
+    expect(promptPath('/other/review.xml', ['/repo'])).toBe('/other/review.xml');
+    expect(promptPath('/repo2/review.xml', ['/repo'])).toBe('/repo2/review.xml');
+    expect(promptPath('/repo/..review.xml', ['/repo'])).toBe('..review.xml');
+    expect(promptPath('/repo', ['/repo'])).toBe('/repo');
   } finally {
     vi.doUnmock('vscode');
   }

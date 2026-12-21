@@ -176,11 +176,11 @@ export async function run() {
   const output = join(r.root, 'review.xml');
   assert.equal(r.base, undefined);
   const prompt = (path: string) => `/self-review-apply "${path}"`;
-  assert.equal(await v.env.clipboard.readText(), prompt(output));
+  assert.equal(await v.env.clipboard.readText(), prompt('review.xml'));
   const custom = join(r.root, 'review with spaces.xml');
   writeFileSync(custom, readFileSync(output));
   await v.commands.executeCommand('selfReview.copyApplyPrompt', v.Uri.file(custom));
-  assert.equal(await v.env.clipboard.readText(), prompt(custom));
+  assert.equal(await v.env.clipboard.readText(), prompt('review with spaces.xml'));
   const parsed = core.parseReviewXml(output);
   assert.equal(parsed.comments[0].lineRange?.start, 3);
   assert.equal(parsed.comments[0].replies?.length, 1);
