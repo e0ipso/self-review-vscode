@@ -676,6 +676,76 @@ type TreeNode = {
   children?: TreeNode[];
 };
 
+it('collapses review threads in their source tab and restores the diff state on return', async () => {
+  const { vscode } = treeVscode();
+  class TabInputText {
+    constructor(public uri: { toString(): string; scheme: string }) {}
+  }
+  class TabInputTextDiff {
+    constructor(
+      public original: { toString(): string },
+      public modified: { toString(): string; scheme: string },
+    ) {}
+  }
+  const file = { scheme: 'file', toString: () => 'file:///repo/a.ts' };
+  const base = { scheme: 'git', toString: () => 'git:/repo/a.ts?HEAD' };
+  let active: { input: unknown } | undefined;
+  const fake = {
+    ...vscode,
+    TabInputText,
+    TabInputTextDiff,
+    CommentThreadCollapsibleState: { Collapsed: 0, Expanded: 1 },
+    window: {
+      ...vscode.window,
+      tabGroups: {
+        get activeTabGroup() {
+          return { activeTab: active };
+        },
+      },
+    },
+  };
+  vi.resetModules();
+  vi.doMock('vscode', () => fake);
+  try {
+    const { UI } = await import('../src/ui');
+    const ui = new UI([], {} as never, {} as never);
+    const { Collapsed, Expanded } = fake.CommentThreadCollapsibleState;
+    const thread = { uri: file, collapsibleState: Expanded };
+    const other = {
+      uri: { scheme: 'file', toString: () => 'file:///repo/b.ts' },
+      collapsibleState: Expanded,
+    };
+    ui.threads.set('a', thread as never);
+    ui.threads.set('b', other as never);
+    const show = (input: unknown) => {
+      active = { input };
+      ui.syncActiveTab();
+    };
+    const diff = new TabInputTextDiff(base, file);
+
+    show(diff);
+    expect(thread.collapsibleState).toBe(Expanded);
+    show(new TabInputText(file));
+    expect(thread.collapsibleState).toBe(Collapsed);
+    expect(other.collapsibleState).toBe(Expanded);
+    // The reader expands the thread in the source tab; later syncs of that tab keep it.
+    thread.collapsibleState = Expanded;
+    ui.syncActiveTab();
+    expect(thread.collapsibleState).toBe(Expanded);
+    // Back in the diff, the thread returns to the state it had there.
+    thread.collapsibleState = Collapsed;
+    show(diff);
+    expect(thread.collapsibleState).toBe(Expanded);
+    // A diff collapsed by the reader stays collapsed through a source visit.
+    thread.collapsibleState = Collapsed;
+    show(new TabInputText(file));
+    show(diff);
+    expect(thread.collapsibleState).toBe(Collapsed);
+  } finally {
+    vi.doUnmock('vscode');
+  }
+});
+
 it('shows guided reviews as an overview, chapters and slices, and leaves other reviews as they were', async () => {
   const { vscode, check } = treeVscode();
   vi.resetModules();
