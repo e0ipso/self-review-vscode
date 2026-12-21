@@ -7,6 +7,8 @@ import * as core from '@self-review/core';
 import { capture, exportNote, mapLine, Note, shift, verify } from '../src/model';
 import { gitRef, gitlensRef, sourceFor, resolveSource, load } from '../src/source';
 import { Review } from '../src/review';
+import { GuideSession } from '../src/guide';
+import type { DiffFile, ReviewGuide } from '@self-review/types';
 
 const dirs: string[] = [];
 function temp() {
@@ -295,4 +297,110 @@ it('makes apply prompt paths relative to the deepest repository that contains th
   } finally {
     vi.doUnmock('vscode');
   }
+});
+
+function guideFile(path: string, ...lines: number[]): DiffFile {
+  return {
+    oldPath: path,
+    newPath: path,
+    changeType: 'modified',
+    isBinary: false,
+    hunks: lines.map((line) => ({
+      header: `@@ -${line},0 +${line},1 @@`,
+      oldStart: line,
+      oldLines: 0,
+      newStart: line,
+      newLines: 1,
+      lines: [{ type: 'addition', oldLineNumber: null, newLineNumber: line, content: `l${line}` }],
+    })),
+  };
+}
+const committed = { kind: 'local-committed', baseSha: 'a'.repeat(40), headSha: 'b'.repeat(40) } as const;
+
+it('orders guide stops and keeps checks by note occurrence across rebuilds', () => {
+  const note = (text: string, check?: string) => ({ line: 10, side: 'new' as const, text, check });
+  const guide: ReviewGuide = {
+    overview: '# Why',
+    groups: [
+      {
+        name: 'Core',
+        rationale: 'Start here',
+        slices: [
+          {
+            path: 'a.ts',
+            description: 'First change',
+            newLines: { start: 1, end: 20 },
+            notes: [note('One', 'Is one right?'), note('Two', 'Is two right?'), note('Plain')],
+          },
+        ],
+      },
+      { name: 'Later', rationale: 'Then', slices: [{ path: 'a.ts', description: 'Rest', notes: [] }] },
+    ],
+  };
+  const init = { path: '/repo/review.guide.xml', guide, source: committed };
+  const session = new GuideSession({
+    ...init,
+    files: [guideFile('a.ts', 10, 50), guideFile('b.ts', 3)],
+  });
+  const changes = vi.fn();
+  session.onDidChange(changes);
+
+  // Overview first, a.ts in two chapters, unclaimed b.ts last.
+  expect(session.stops).toEqual([
+    { kind: 'overview' },
+    { kind: 'slice', chapter: 0, slice: 0 },
+    { kind: 'slice', chapter: 1, slice: 0 },
+    { kind: 'slice', chapter: 2, slice: 0 },
+  ]);
+  expect(session.chapters.map((c) => [c.name, c.implicit])).toEqual([
+    ['Core', false],
+    ['Later', false],
+    ['Everything else', true],
+  ]);
+  const [overview, first, repeat, rest] = session.stops;
+  expect(session.slice(first)?.hunkIndexes).toEqual([0]);
+  expect(session.slice(repeat)?.hunkIndexes).toEqual([1]);
+  expect(session.slice(rest)?.file.newPath).toBe('b.ts');
+  expect(session.indexOf({ kind: 'slice', chapter: 1, slice: 0 })).toBe(2);
+  expect(session.next(first)).toEqual(repeat);
+  expect(session.previous(repeat)).toEqual(first);
+  expect(session.previous(overview)).toBeUndefined();
+  expect(session.next(rest)).toBeUndefined();
+
+  // Two checkable notes on one line are independent; a note without <check> is not checkable.
+  const [one, two, plain] = session.slice(first)!.notes;
+  expect([one.id, two.id, plain.id]).toEqual(['0:a.ts:new:10', '0:a.ts:new:10#1', '0:a.ts:new:10#2']);
+  expect(session.toggle(one.id)).toBe(true);
+  expect(session.isChecked(one.id)).toBe(true);
+  expect(session.isChecked(two.id)).toBe(false);
+  expect(session.toggle(plain.id)).toBe(false);
+  expect(changes).toHaveBeenCalledTimes(1);
+  expect(session.progress(first)).toEqual({ done: 1, total: 2 });
+  expect(session.progress(0)).toEqual({ done: 1, total: 2 });
+  expect(session.progress(rest)).toEqual({ done: 0, total: 0 });
+  expect(session.progress()).toEqual({ done: 1, total: 2 });
+
+  // A refresh keeps surviving checks and drops checks whose notes are gone.
+  session.toggle(two.id);
+  session.rebuild([guideFile('a.ts', 10)]);
+  expect(session.stops).toEqual([{ kind: 'overview' }, { kind: 'slice', chapter: 0, slice: 0 }]);
+  expect(session.isChecked(one.id)).toBe(true);
+  expect(session.isChecked(two.id)).toBe(true);
+  session.rebuild([guideFile('c.ts', 1)]);
+  expect(session.isChecked(one.id)).toBe(false);
+  expect(session.chapters.map((c) => c.name)).toEqual(['Everything else']);
+
+  // Without an overview the first stop is the first slice.
+  const plainGuide = new GuideSession({
+    ...init,
+    guide: { groups: guide.groups },
+    files: [guideFile('a.ts', 10)],
+  });
+  expect(plainGuide.stops[0]).toEqual({ kind: 'slice', chapter: 0, slice: 0 });
+
+  session.rebuild([guideFile('a.ts', 10)]);
+  session.toggle(one.id);
+  session.end();
+  expect(session.stops).toEqual([]);
+  expect(session.isChecked(one.id)).toBe(false);
 });

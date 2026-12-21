@@ -1,0 +1,145 @@
+import { partitionGuideChapters, reconcileGuide } from '@self-review/core';
+import type { GuideChapter, GuideChapterNote, GuideChapterSlice, GuideSource } from '@self-review/core';
+import type { DiffFile, ReviewGuide } from '@self-review/types';
+
+/** A guide source this extension can load: a pinned commit pair, or staged or working-tree changes. */
+export type LocalGuideSource = Extract<GuideSource, { kind: 'local-committed' | 'local-uncommitted' }>;
+
+/** One step of the reading order. Slice stops index into `GuideSession.chapters`. */
+export type GuideStop = { kind: 'overview' } | { kind: 'slice'; chapter: number; slice: number };
+
+export interface GuideProgress {
+  done: number;
+  total: number;
+}
+
+export interface GuideSessionInit {
+  /** Absolute path of the guide file. */
+  path: string;
+  /** Parsed and validated by core. Its text is untrusted; it is stored, never interpreted. */
+  guide: ReviewGuide;
+  source: LocalGuideSource;
+  /** The loaded diff. */
+  files: DiffFile[];
+}
+
+function sameStop(a: GuideStop, b: GuideStop) {
+  return a.kind === 'overview'
+    ? b.kind === 'overview'
+    : b.kind === 'slice' && a.chapter === b.chapter && a.slice === b.slice;
+}
+
+function checkable(notes: readonly GuideChapterNote[]) {
+  return notes.filter((note) => note.check !== undefined).map((note) => note.id);
+}
+
+/**
+ * The transient state of one guided review: chapters from core's shared
+ * partition, the reading order, and check state. Nothing here is persisted.
+ */
+export class GuideSession {
+  readonly path: string;
+  readonly guide: ReviewGuide;
+  readonly source: LocalGuideSource;
+  chapters: readonly GuideChapter[] = [];
+  stops: readonly GuideStop[] = [];
+  private checkableIds = new Set<string>();
+  private checked = new Set<string>();
+  private listeners = new Set<() => void>();
+
+  constructor(init: GuideSessionInit) {
+    this.path = init.path;
+    this.guide = init.guide;
+    this.source = init.source;
+    this.partition(init.files);
+  }
+
+  /** Recomputes chapters for a reloaded diff. Keeps checks whose notes still exist. */
+  rebuild(files: DiffFile[]) {
+    this.partition(files);
+    for (const id of this.checked) if (!this.checkableIds.has(id)) this.checked.delete(id);
+    this.fire();
+  }
+
+  /** Clears all state and listeners. */
+  end() {
+    this.chapters = [];
+    this.stops = [];
+    this.checkableIds.clear();
+    this.checked.clear();
+    this.fire();
+    this.listeners.clear();
+  }
+
+  /** Registers a listener for check and chapter changes. Returns a function that removes it. */
+  onDidChange(listener: () => void) {
+    this.listeners.add(listener);
+    return () => void this.listeners.delete(listener);
+  }
+
+  slice(stop: GuideStop): GuideChapterSlice | undefined {
+    return stop.kind === 'slice' ? this.chapters[stop.chapter]?.slices[stop.slice] : undefined;
+  }
+
+  /** Position of `stop` in the reading order, or -1. */
+  indexOf(stop: GuideStop) {
+    return this.stops.findIndex((s) => sameStop(s, stop));
+  }
+
+  next(stop: GuideStop): GuideStop | undefined {
+    const index = this.indexOf(stop);
+    return index < 0 ? undefined : this.stops[index + 1];
+  }
+
+  previous(stop: GuideStop): GuideStop | undefined {
+    const index = this.indexOf(stop);
+    return index < 1 ? undefined : this.stops[index - 1];
+  }
+
+  isCheckable(id: string) {
+    return this.checkableIds.has(id);
+  }
+
+  isChecked(id: string) {
+    return this.checked.has(id);
+  }
+
+  /** Flips a check. Returns false and changes nothing when the note has no `<check>`. */
+  toggle(id: string) {
+    if (!this.checkableIds.has(id)) return false;
+    if (!this.checked.delete(id)) this.checked.add(id);
+    this.fire();
+    return true;
+  }
+
+  /** Progress of one slice stop, one chapter (by index), or the whole guide (no scope or the overview). */
+  progress(scope?: GuideStop | number): GuideProgress {
+    const ids =
+      typeof scope === 'number'
+        ? (this.chapters[scope]?.slices ?? []).flatMap((s) => checkable(s.notes))
+        : scope?.kind === 'slice'
+          ? checkable(this.slice(scope)?.notes ?? [])
+          : [...this.checkableIds];
+    return { done: ids.filter((id) => this.checked.has(id)).length, total: ids.length };
+  }
+
+  private partition(files: DiffFile[]) {
+    const groups = reconcileGuide(
+      this.guide,
+      files.map((file) => file.newPath || file.oldPath),
+    );
+    this.chapters = partitionGuideChapters(files, groups);
+    const slices = this.chapters.flatMap((chapter, c) =>
+      chapter.slices.map((s, i) => ({ kind: 'slice' as const, chapter: c, slice: i, notes: s.notes })),
+    );
+    this.stops = [
+      ...(this.guide.overview === undefined ? [] : [{ kind: 'overview' as const }]),
+      ...slices.map(({ kind, chapter, slice }) => ({ kind, chapter, slice })),
+    ];
+    this.checkableIds = new Set(slices.flatMap((s) => checkable(s.notes)));
+  }
+
+  private fire() {
+    for (const listener of [...this.listeners]) listener();
+  }
+}
