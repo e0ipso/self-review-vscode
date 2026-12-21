@@ -17,7 +17,7 @@ kk_confidence: medium
 ---
 Use only native VS Code UI: the diff editor, the Comments API, a tree view in the side bar, a status bar item and quick picks. Do not add a webview.
 
-There is no custom settings screen either (see the settings mapping node). Guide rendering is delegated to the self-review desktop app, not rendered in the extension.
+There is no custom settings screen either (see the settings mapping node). Guides are native too: the tree, the Markdown preview of the overview, diffs and a read-only comment controller. The extension does not launch the desktop app for guides.
 
 <!-- kk:citations:start -->
 # Citations

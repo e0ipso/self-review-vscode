@@ -3,7 +3,7 @@ type: map
 title: Extension module layout
 description: >-
   Responsibilities of the extension's modules, from ReviewController to
-  GuideLauncher.
+  the native guide modules.
 tags:
   - architecture
   - modules
@@ -34,7 +34,8 @@ The extension host owns one `ReviewController` per workspace folder that is a gi
 | `ReviewTreeView` | Side bar: changed files, comments, stale comments |
 | `StatusBar` | Active-review indicator |
 | `ConfigCommands` | Open or create the project and user YAML files |
-| `GuideLauncher` | Find and start the desktop app with a guide |
+| `GuideSession` (`guide.ts`) | Chapters, reading order and transient check state of one guided review |
+| `GuideNotes` (`guide-ui.ts`) | Read-only guide notes and slice markers in the open diff |
 
 <!-- kk:citations:start -->
 # Citations

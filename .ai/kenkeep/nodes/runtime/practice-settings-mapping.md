@@ -3,7 +3,7 @@ type: practice
 title: Take settings from VS Code and self-review YAML; add no settings screen
 description: >-
   Visual keys come from VS Code settings, review keys from the self-review YAML
-  files; one VS Code setting.
+  files; the extension adds no settings.
 tags:
   - config
   - settings
@@ -21,7 +21,7 @@ There is no custom settings screen. Each self-review `AppConfig` key has one sou
 - `categories`, `ignore`, `outputFile`, `maxFiles`, `maxTotalLines`: `.self-review.yaml` and `~/.config/self-review/config.yaml` through core's `loadConfigWithProvenance`, with the same provenance and output-path rules as the desktop app and serve. Reload when either file changes.
 - `defaultDiffArgs`, `showUntracked`: not applicable. `outputFormat`: deprecated, ignored.
 
-The only VS Code setting is `selfReview.desktopPath` (empty means search `PATH`). Its `markdownDescription` links to `selfReview.openProjectConfig` and `selfReview.openUserConfig`, which open the YAML file and create it from a commented template when it is missing.
+The extension contributes no VS Code settings. The `selfReview.desktopPath` setting was removed with the desktop launcher. `selfReview.openProjectConfig` and `selfReview.openUserConfig` open the YAML file and create it from a commented template when it is missing.
 
 <!-- kk:citations:start -->
 # Citations

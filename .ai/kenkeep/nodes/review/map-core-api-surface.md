@@ -28,7 +28,7 @@ kk_confidence: medium
 | Apply | `applySuggestionForSessionAsync`, `resolveApplyDestination` |
 | Paths | `authorizeReviewedPath`, `rootRelativeReviewedPath`, `readReviewedContent` |
 | Attachments | `relocateAttachments`, `MAX_IMAGE_BYTES`, `MAX_REVIEW_ATTACHMENTS` |
-| Guides | `classifyGuideSource` |
+| Guides | `loadGuideDocument`, `classifyGuideSource`, `loadGuidedLocalReview`, `partitionGuideChapters` |
 
 Core models review-level comments as comments with `filePath === REVIEW_LEVEL_FILE_PATH` (`''`). The names were checked in core's `packages/core/src/index.ts`. When changing this, confirm the signatures against the released core version.
 

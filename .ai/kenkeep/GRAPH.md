@@ -1,6 +1,6 @@
 ---
 schema_version: 3
-nodes_hash: 'sha256:c4e5fd91a6edd688f3319f2b19054f88fff323054968a92d244147163f001dd5'
+nodes_hash: 'sha256:e06efc53a20d2383817d5152b03b9c47d4b59369dada27fb9f1cc2b68ca63d82'
 node_count: 23
 ---
 # kenkeep Graph
@@ -42,9 +42,9 @@ Total nodes: 23
 ## map-guide-launcher
 
 - **kind:** map
-- **title:** Guide launcher for the self-review desktop app
+- **title:** Native review guides
 - **path:** runtime/map-guide-launcher.md
-- **tags:** guide, desktop
+- **tags:** guide, native-ui
 - **derived_from:** PRD.md
 
 ## map-headless-editor-focus-in-packaged-extension-tests

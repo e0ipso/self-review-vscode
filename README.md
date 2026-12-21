@@ -35,7 +35,22 @@ Want an AI review first? Run `/self-review-critique HEAD` in your agent, choose 
 
 ## Guided reviews
 
-`/self-review-guide` writes a walkthrough that orders the changed files into reading groups. **Open Guide in Self Review** opens it in the [Self Review desktop app](https://github.com/e0ipso/self-review/blob/main/docs/user-guide.md). Install the app with `brew install --cask e0ipso/self-review/self-review` on macOS or `brew install e0ipso/self-review/self-review` on Linux. If the executable is not on your PATH, set `selfReview.desktopPath`.
+`/self-review-guide` writes a walkthrough file, `review.guide.xml`, that orders the changed files into chapters. Self Review opens it inside VS Code. It does not start another app.
+
+1. Run **Self Review: Open Review Guide** from the Command Palette and pick the file, or right-click an `.xml` file in the Explorer and choose **Open Review Guide**.
+2. Read the overview. It opens as a Markdown preview.
+3. Step through the chapters in the Self Review side bar. Each chapter lists its slices, the parts of files it covers. Use **Next Guide Stop** and **Previous Guide Stop** in the view title to move in reading order.
+4. Comment on the diffs as in any review, then choose **Finish Review**.
+
+A slice opens the full-file diff, so go to definition and references work. The hunks of the slice have a marker on the left, and the editor scrolls to the first one. The guide's notes show as read-only comments in the diff. They are separate from your own comments. A note can carry a check. Tick it with the checkbox in the side bar or the action on the note. Checks last for the current session only. Self Review does not save them or write them to `review.xml`.
+
+Limits:
+
+- It opens version 2 guides for local changes: a commit pair, staged changes, or working-tree changes. It refuses guides for pull request or merge request snapshots.
+- Notes on deleted lines show only in side-by-side diffs. In an inline diff (`diffEditor.renderSideBySide` is off), Self Review shows a message once and hides those notes.
+- Only one review can run at a time. An active review, or a saved draft you have not restored, blocks opening a guide. Finish or discard it first.
+- For a working-tree guide, the notes and markers can also show in a plain editor of the same file while the slice is open.
+- The setting `selfReview.desktopPath` no longer exists. Remove it from your settings.
 
 ## Tips
 

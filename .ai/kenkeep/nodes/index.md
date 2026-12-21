@@ -11,7 +11,7 @@ okf_version: '0.1'
 - Load [`comments/`](comments/index.md) for more information on comment threads, attachments and anchors; read when changing comment entry, display or tracking.
 - Load [`extension/`](extension/index.md) for more information on extension architecture, native UI and stable APIs; read when choosing tooling or changing VS Code integration.
 - Load [`review/`](review/index.md) for more information on Git diff sources, review lifecycle and core APIs; read when changing review scope, loading or publication.
-- Load [`runtime/`](runtime/index.md) for more information on configuration, guide launching and security boundaries; read when changing settings, file access or subprocesses.
+- Load [`runtime/`](runtime/index.md) for more information on configuration, native review guides and security boundaries; read when changing settings, file access or subprocesses.
 - Load [`testing/`](testing/index.md) for more information on editor integration tests and headless focus; read when changing the test matrix or debugging CI.
 
 ## Conventions (how we build)

@@ -17,14 +17,14 @@ _None._
 - Open [**Use conventional VS Code extension technologies and patterns**](practice-use-conventional-vs-code-extension-technologies-and-patterns.md) to learn about: Prefer established VS Code extension tooling and implementation strategies when choosing how to build a feature. #architecture #tooling
 
 ## Components (what exists)
-- Open [**Extension module layout**](map-extension-modules.md) to learn about: Responsibilities of the extension's modules, from ReviewController to GuideLauncher. #architecture #modules
+- Open [**Extension module layout**](map-extension-modules.md) to learn about: Responsibilities of the extension's modules, from ReviewController to the native guide modules. #architecture #modules
 
 ## By topic
 
 ### #architecture
 - Open [**Use native VS Code UI only; no webviews**](practice-native-ui-only.md) — Build the UI from the diff editor, Comments API, tree view, status bar and quick picks; no webview.
 - Open [**Delegate review work to @self-review/core; never reimplement it**](../review/practice-use-core-for-review-work.md) — Diff loading, XML, publication, config loading and Apply all go through @self-review/core.
-- Open [**Extension module layout**](map-extension-modules.md) — Responsibilities of the extension's modules, from ReviewController to GuideLauncher.
+- Open [**Extension module layout**](map-extension-modules.md) — Responsibilities of the extension's modules, from ReviewController to the native guide modules.
 ### #vscode-api
 - Open [**Target VS Code ^1.97.0 as the minimum engine**](practice-minimum-vscode-version.md) — engines.vscode is ^1.97.0 because document paste and file-level comments became stable in 1.97.
 - Open [**Use only stable VS Code APIs and menus**](practice-avoid-proposed-vscode-apis.md) — Proposed menus and APIs are off limits; avoid the isInDiffRightEditor when-clause key.
@@ -38,7 +38,7 @@ _None._
 ### #menus
 - Open [**Use only stable VS Code APIs and menus**](practice-avoid-proposed-vscode-apis.md) — Proposed menus and APIs are off limits; avoid the isInDiffRightEditor when-clause key.
 ### #modules
-- Open [**Extension module layout**](map-extension-modules.md) — Responsibilities of the extension's modules, from ReviewController to GuideLauncher.
+- Open [**Extension module layout**](map-extension-modules.md) — Responsibilities of the extension's modules, from ReviewController to the native guide modules.
 ### #readme
 - Open [**Keep README.md marketing-focused; put developer material in CONTRIBUTING.md**](practice-keep-readme-md-marketing-focused-put-developer-material-in-contributing-md.md) — README.md is a marketing page: no install steps, requirements notes or build detail. Build and release docs go in CONTRIBUTING.md.
 ### #tooling

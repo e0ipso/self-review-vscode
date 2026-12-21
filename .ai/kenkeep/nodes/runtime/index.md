@@ -11,20 +11,20 @@ _None._
 
 ## Conventions (how we build)
 - Open [**Follow self-review's runtime security rules**](practice-security-runtime-rules.md) to learn about: Spawn with argv arrays, write reviews only via publishReview, treat review content as untrusted, no network. #security
-- Open [**Take settings from VS Code and self-review YAML; add no settings screen**](practice-settings-mapping.md) to learn about: Visual keys come from VS Code settings, review keys from the self-review YAML files; one VS Code setting. #config #settings
+- Open [**Take settings from VS Code and self-review YAML; add no settings screen**](practice-settings-mapping.md) to learn about: Visual keys come from VS Code settings, review keys from the self-review YAML files; the extension adds no settings. #config #settings
 
 ## Components (what exists)
-- Open [**Guide launcher for the self-review desktop app**](map-guide-launcher.md) to learn about: selfReview.openGuide validates a guide with core and launches the desktop app, found via setting or PATH. #guide #desktop
+- Open [**Native review guides**](map-guide-launcher.md) to learn about: selfReview.openGuide opens a local v2 guide inside VS Code: tree, overview, slices, read-only notes and transient checks. #guide #native-ui
 
 ## By topic
 
 ### #config
-- Open [**Take settings from VS Code and self-review YAML; add no settings screen**](practice-settings-mapping.md) — Visual keys come from VS Code settings, review keys from the self-review YAML files; one VS Code setting.
-### #desktop
-- Open [**Guide launcher for the self-review desktop app**](map-guide-launcher.md) — selfReview.openGuide validates a guide with core and launches the desktop app, found via setting or PATH.
+- Open [**Take settings from VS Code and self-review YAML; add no settings screen**](practice-settings-mapping.md) — Visual keys come from VS Code settings, review keys from the self-review YAML files; the extension adds no settings.
 ### #guide
-- Open [**Guide launcher for the self-review desktop app**](map-guide-launcher.md) — selfReview.openGuide validates a guide with core and launches the desktop app, found via setting or PATH.
+- Open [**Native review guides**](map-guide-launcher.md) — selfReview.openGuide opens a local v2 guide inside VS Code: tree, overview, slices, read-only notes and transient checks.
+### #native-ui
+- Open [**Native review guides**](map-guide-launcher.md) — selfReview.openGuide opens a local v2 guide inside VS Code: tree, overview, slices, read-only notes and transient checks.
 ### #security
 - Open [**Follow self-review's runtime security rules**](practice-security-runtime-rules.md) — Spawn with argv arrays, write reviews only via publishReview, treat review content as untrusted, no network.
 ### #settings
-- Open [**Take settings from VS Code and self-review YAML; add no settings screen**](practice-settings-mapping.md) — Visual keys come from VS Code settings, review keys from the self-review YAML files; one VS Code setting.
+- Open [**Take settings from VS Code and self-review YAML; add no settings screen**](practice-settings-mapping.md) — Visual keys come from VS Code settings, review keys from the self-review YAML files; the extension adds no settings.

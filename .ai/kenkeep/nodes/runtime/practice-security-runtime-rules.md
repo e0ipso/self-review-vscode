@@ -16,7 +16,7 @@ kk_confidence: high
 ---
 The extension inherits self-review's runtime guarantees:
 
-- Spawn git and the desktop app with argv arrays, never shell strings. Git runs only through core.
+- Spawn git with argv arrays, never shell strings. Git runs only through core. The extension starts no other process.
 - Every review write goes through `publishReview`. The only other writes are Apply through core, the extension's own storage (drafts, attachments) and config templates the user asked to create. `review.xml` is written only by Finish, and drafts are never written into the repository.
 - Treat review XML, comment bodies and guides as untrusted: render comment Markdown without `isTrusted` and without `supportHtml`, and never run commands from links in reviewed content.
 - No network access, telemetry or forge posting.
