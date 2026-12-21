@@ -1,6 +1,6 @@
 ---
 schema_version: 3
-nodes_hash: 'sha256:c4e5fd91a6edd688f3319f2b19054f88fff323054968a92d244147163f001dd5'
+nodes_hash: 'sha256:19f2d87d8e40124aad99bc484c3f407dafcf6862868a5a308d15aab8d72ac97d'
 node_count: 23
 ---
 # kenkeep
@@ -11,5 +11,5 @@ node_count: 23
 - Load [`comments/`](nodes/comments/index.md) for more information on comment threads, attachments and anchors; read when changing comment entry, display or tracking.
 - Load [`extension/`](nodes/extension/index.md) for more information on extension architecture, native UI and stable APIs; read when choosing tooling or changing VS Code integration.
 - Load [`review/`](nodes/review/index.md) for more information on Git diff sources, review lifecycle and core APIs; read when changing review scope, loading or publication.
-- Load [`runtime/`](nodes/runtime/index.md) for more information on configuration, guide launching and security boundaries; read when changing settings, file access or subprocesses.
+- Load [`runtime/`](nodes/runtime/index.md) for more information on configuration, native review guides and security boundaries; read when changing settings, file access or subprocesses.
 - Load [`testing/`](nodes/testing/index.md) for more information on editor integration tests and headless focus; read when changing the test matrix or debugging CI.

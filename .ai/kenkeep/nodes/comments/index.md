@@ -36,7 +36,7 @@ _None._
 ### #architecture
 - Open [**Use native VS Code UI only; no webviews**](../extension/practice-native-ui-only.md) — Build the UI from the diff editor, Comments API, tree view, status bar and quick picks; no webview.
 - Open [**Delegate review work to @self-review/core; never reimplement it**](../review/practice-use-core-for-review-work.md) — Diff loading, XML, publication, config loading and Apply all go through @self-review/core.
-- Open [**Extension module layout**](../extension/map-extension-modules.md) — Responsibilities of the extension's modules, from ReviewController to GuideLauncher.
+- Open [**Extension module layout**](../extension/map-extension-modules.md) — Responsibilities of the extension's modules, from ReviewController to the native guide modules.
 ### #attachments
 - Open [**Store image attachments in workspace storage, not the repository**](practice-store-attachments-in-workspace-storage.md) — VS Code renders local images only from specific roots, so attachments live under context.storageUri.
 ### #diff

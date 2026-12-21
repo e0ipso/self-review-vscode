@@ -1,4 +1,7 @@
 import * as core from '@self-review/core';
+import type { ReviewGuide } from '@self-review/types';
+import { realpath } from 'node:fs/promises';
+import type { LocalGuideSource } from './guide';
 import { pathOf } from './model';
 export const commit = /^[a-f0-9]{7,40}$|^[a-f0-9]{64}$/i;
 export function gitRef(query: string) {
@@ -110,4 +113,65 @@ export async function load(
     repository: result.repository,
   };
   return { loaded, files, source, identity: result.identity, diagnostics: result.diagnostics };
+}
+
+const stagedFlag = (arg: string) => arg === '--staged' || arg === '--cached';
+
+/** The review sides of a guide source. A right side of '' is the index; undefined is the working tree. */
+function guideSides(source: LocalGuideSource): { base: string; right?: string } {
+  if (source.kind === 'local-committed') return { base: source.baseSha, right: source.headSha };
+  return { base: source.baseSha, right: source.diffArgs.some(stagedFlag) ? '' : undefined };
+}
+
+/**
+ * The same comparison with one staged flag. `--staged` and `--cached` are synonyms,
+ * and a recorded source with both is no longer a single comparison when restored.
+ */
+function oneStagedFlag(source: LocalGuideSource): LocalGuideSource {
+  if (source.kind === 'local-committed') return source;
+  const first = source.diffArgs.findIndex(stagedFlag);
+  return { ...source, diffArgs: source.diffArgs.filter((arg, i) => i === first || !stagedFlag(arg)) };
+}
+
+export interface GuideRequest {
+  path: string;
+  guide: ReviewGuide;
+  source: LocalGuideSource;
+}
+
+/**
+ * Loads exactly the diff a guide pins through core, with the repository's
+ * configuration and limits. Diagnostics include the fingerprint drift notice.
+ */
+export async function loadGuide(
+  root: string,
+  { path, guide, source }: GuideRequest,
+  signal?: AbortSignal,
+) {
+  const loaded = core.loadConfigWithProvenance({ cwd: root }),
+    { maxFiles, maxTotalLines } = loaded.config;
+  const output = core.resolveOutputTarget(null, loaded, root).path;
+  // The repository hint is untrusted. Search only the workspace repository.
+  const result = await core.loadGuidedLocalReview(
+    { guide, guidePath: path, source: { ...oneStagedFlag(source), repository: undefined } },
+    loaded.config,
+    root,
+    () => {},
+    {
+      signal,
+      budgets: { maxDiffFiles: maxFiles, maxTotalLines },
+      fingerprintExclusions: [path, output],
+    },
+  );
+  if ((await realpath(result.repository)) !== (await realpath(root)))
+    throw Error(`Guide ${path} resolves to ${result.repository}, outside ${root}.`);
+  const { files, source: diffSource, diagnostics = [] } = result.payload;
+  return {
+    loaded,
+    files,
+    source: diffSource,
+    identity: result.identity,
+    diagnostics,
+    ...guideSides(source),
+  };
 }

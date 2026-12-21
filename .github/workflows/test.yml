@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 env:
   # Pin core and types together until self-review#229 ships.
-  SELF_REVIEW_REF: ${{ vars.SELF_REVIEW_REF || 'c3a144957a6e3561466b42b48165569026572808' }}
+  SELF_REVIEW_REF: ${{ vars.SELF_REVIEW_REF || 'cfb3d47152abd8dff3a8d1f55c29042b558c91db' }}
 permissions:
   contents: read
 defaults:

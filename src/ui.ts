@@ -2,6 +2,9 @@ import * as v from 'vscode';
 import { join, basename } from 'node:path';
 import type { DiffFile, Reply } from '@self-review/types';
 import { fence, Note, pathOf } from './model';
+import type { GuideChapterNote } from '@self-review/core';
+import { inertMarkdown } from './guide';
+import type { GuideSession, GuideStop } from './guide';
 import type { Images } from './images';
 import type { Review } from './review';
 export const uriFor = (root: string, path: string, ref?: string) => {
@@ -26,7 +29,34 @@ function location(review: Review, n: Note) {
   return sides(review, f)[n.lineRange?.side === 'old' || f.changeType === 'deleted' ? 0 : 1];
 }
 export type Display = v.Comment & { review: Review; note: Note; item: Reply };
-type Node = v.TreeItem & { children?: Node[] };
+type Node = v.TreeItem & { children?: Node[]; check?: { guide: GuideSession; id: string } };
+/** The read-only Markdown document that shows a guide overview. */
+export const overviewUri = (r: Review) =>
+  v.Uri.from({ scheme: 'self-review-guide', path: join(r.root, 'Guide overview.md') });
+/** Serves guide overviews for the Markdown preview, made inert so that they load nothing. */
+export class GuideOverviews implements v.TextDocumentContentProvider {
+  private changed = new v.EventEmitter<v.Uri>();
+  onDidChange = this.changed.event;
+  constructor(private reviews: Review[]) {}
+  provideTextDocumentContent(uri: v.Uri) {
+    const r = this.reviews.find((r) => r.guide && overviewUri(r).toString() === uri.toString());
+    return inertMarkdown(r?.guide?.guide.overview ?? '');
+  }
+  /** Tells VS Code to read the overview again, for example after another guide opens. */
+  refresh(r: Review) {
+    this.changed.fire(overviewUri(r));
+  }
+  dispose() {
+    this.changed.dispose();
+  }
+}
+/** A stop of a guided review, opened from the tree or by next and previous. */
+export interface StopOpened {
+  review: Review;
+  stop: GuideStop;
+  /** The guide note to show instead of the slice's first owned hunk. */
+  note?: string;
+}
 function node(label: string, icon: string, children?: Node[]): Node {
   const item: Node = new v.TreeItem(
     label,
@@ -41,6 +71,9 @@ export class UI implements v.TreeDataProvider<Node> {
   editing = new WeakSet<Reply>();
   event = new v.EventEmitter<void>();
   onDidChangeTreeData = this.event.event;
+  private stopOpened = new v.EventEmitter<StopOpened>();
+  /** Fires after a guide stop opens: the overview preview, or a slice's diff once it is visible. */
+  onDidOpenStop = this.stopOpened.event;
   threads = new Map<string, v.CommentThread>();
   statuses = new Map<Review, v.StatusBarItem>();
   readonly tree: v.TreeView<Node>;
@@ -48,8 +81,20 @@ export class UI implements v.TreeDataProvider<Node> {
     public reviews: Review[],
     public controller: v.CommentController,
     public images: Images,
+    private overviews?: GuideOverviews,
   ) {
-    this.tree = v.window.createTreeView('selfReview.files', { treeDataProvider: this });
+    this.tree = v.window.createTreeView('selfReview.files', {
+      treeDataProvider: this,
+      manageCheckboxStateManually: true,
+    });
+    this.tree.onDidChangeCheckboxState(({ items }) => {
+      for (const [item, state] of items)
+        if (
+          item.check &&
+          item.check.guide.isChecked(item.check.id) !== (state === v.TreeItemCheckboxState.Checked)
+        )
+          item.check.guide.toggle(item.check.id);
+    });
   }
   getTreeItem(n: Node) {
     return n;
@@ -87,13 +132,91 @@ export class UI implements v.TreeDataProvider<Node> {
         item.command = { command: 'selfReview.open', title: 'Open diff', arguments: [r, f] };
         return item;
       });
+      const guided = r.guide && this.chapters(r, r.guide, comment);
       const nodes = [
-        ...(roots.length ? [node('Review comments', 'comment-discussion', roots.map(comment))] : []),
-        node('Changes (' + files.length + ')', 'files', files),
+        ...(roots.length || guided?.unplaced.length
+          ? [
+              node('Review comments', 'comment-discussion', [
+                ...roots.map(comment),
+                ...(guided?.unplaced ?? []),
+              ]),
+            ]
+          : []),
+        ...(guided ? guided.nodes : [node('Changes (' + files.length + ')', 'files', files)]),
         ...(stale.length ? [node('Stale comments', 'warning', stale.map(comment))] : []),
       ];
       return active.length === 1 ? nodes : [node(basename(r.root), 'repo', nodes)];
     });
+  }
+  /** Tree nodes of a guided review: the overview, then each chapter with its slices. */
+  private chapters(r: Review, guide: GuideSession, comment: (n: Note) => Node) {
+    const open = (stop: GuideStop, note?: string) => ({
+      command: 'selfReview.openStop',
+      title: 'Open',
+      arguments: [r, stop, note],
+    });
+    const feedback = new Map<number, Node[]>(),
+      unplaced: Node[] = [];
+    for (const n of r.model.notes) {
+      if (!n.filePath || n.stale) continue;
+      const stop = guide.stopFor(n.filePath, n.lineRange ?? undefined);
+      if (!stop) unplaced.push(comment(n));
+      else {
+        const at = guide.indexOf(stop);
+        feedback.set(at, [...(feedback.get(at) ?? []), comment(n)]);
+      }
+    }
+    const nodes: Node[] = [];
+    if (guide.guide.overview !== undefined) {
+      const item = node('Overview', 'book');
+      item.command = open({ kind: 'overview' });
+      nodes.push(item);
+    }
+    guide.chapters.forEach((chapter, c) => {
+      const slices = chapter.slices.map((slice, i) => {
+        const stop: GuideStop = { kind: 'slice', chapter: c, slice: i };
+        // A note the editor cannot host, or one with a check, gets its own entry.
+        const notes = slice.notes
+          .filter((n) => n.check !== undefined || (n.fallbackToTop && !slice.hunkIndexes.length))
+          .map((n) => this.guideNote(guide, n, open(stop, n.id)));
+        const item = node(pathOf(slice.file), 'file', [
+          ...notes,
+          ...(feedback.get(guide.indexOf(stop)) ?? []),
+        ]);
+        item.resourceUri = uriFor(r.root, pathOf(slice.file));
+        item.iconPath = v.ThemeIcon.File;
+        item.description = slice.description ?? slice.file.changeType;
+        item.tooltip = slice.description;
+        item.command = open(stop);
+        return item;
+      });
+      const item = node(chapter.name, chapter.implicit ? 'files' : 'book', slices);
+      const { done, total } = guide.progress(c);
+      item.description = [total ? done + '/' + total : '', chapter.rationale]
+        .filter(Boolean)
+        .join(' · ');
+      item.tooltip = chapter.rationale;
+      nodes.push(item);
+    });
+    return { nodes, unplaced };
+  }
+  /** A guide note in the tree. Its text is untrusted, so it stays plain. */
+  private guideNote(guide: GuideSession, n: GuideChapterNote, command: v.Command) {
+    const item = node(n.check ?? n.text, 'note');
+    if (n.check !== undefined) {
+      // The checkbox stands in for the icon.
+      item.iconPath = undefined;
+      item.checkboxState = guide.isChecked(n.id)
+        ? v.TreeItemCheckboxState.Checked
+        : v.TreeItemCheckboxState.Unchecked;
+      item.check = { guide, id: n.id };
+    }
+    item.description = n.fallbackToTop
+      ? 'Line ' + n.line + ' (' + n.side + ') not shown'
+      : 'L' + n.line + (n.side === 'old' ? ' (old)' : '');
+    item.tooltip = n.check === undefined ? n.text : n.text + '\n\nCheck: ' + n.check;
+    item.command = command;
+    return item;
   }
   display(review: Review, n: Note, item: Reply): Display {
     const root = n === item;
@@ -239,6 +362,11 @@ export class UI implements v.TreeDataProvider<Node> {
       'selfReview.active',
       this.reviews.some((r) => r.base),
     );
+    void v.commands.executeCommand(
+      'setContext',
+      'selfReview.guided',
+      this.reviews.some((r) => r.base && r.guide),
+    );
   }
   async open(r: Review, target: Note | DiffFile) {
     const n = 'body' in target ? target : undefined;
@@ -265,9 +393,23 @@ export class UI implements v.TreeDataProvider<Node> {
       if (thread?.range) editor?.revealRange(thread.range, v.TextEditorRevealType.InCenter);
     }
   }
+  /**
+   * Opens one stop of a guided review and makes it current. The overview opens
+   * in the Markdown preview; a slice opens the side-by-side diff of its file.
+   * `onDidOpenStop` then fires so slice focus can follow, at `note` when given.
+   */
+  async openStop(r: Review, stop: GuideStop, note?: string) {
+    if (!r.guide?.visit(stop)) return;
+    if (stop.kind === 'overview') {
+      this.overviews?.refresh(r);
+      await v.commands.executeCommand('markdown.showPreview', overviewUri(r));
+    } else await this.open(r, r.guide.slice(stop)!.file);
+    this.stopOpened.fire({ review: r, stop, note });
+  }
   dispose() {
     this.tree.dispose();
     this.event.dispose();
+    this.stopOpened.dispose();
     for (const s of this.statuses.values()) s.dispose();
   }
 }

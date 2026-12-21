@@ -18,10 +18,11 @@ the diff. Output is the same validated v3 `review.xml` that the self-review skil
 | Required category on human comments | Human-entered severity and confidence (AI-only, display only) |
 | Replies, edit, delete | Merge-conflict files |
 | Image attachments: paste, plus an "Attach image…" button | Deleted-line comments in inline diff mode |
-| Show and Apply suggestions loaded from `review.xml` | Guide rendering (delegated to the desktop app) |
-| Editing reviewed files during the review | Opening an in-progress review in the desktop app |
-| Draft autosave and resume | |
-| "Open guide in self-review" (launches the desktop app) | |
+| Show and Apply suggestions loaded from `review.xml` | Guides for PR/MR snapshots (remote) |
+| Editing reviewed files during the review | Version 1 guides |
+| Draft autosave and resume | Webviews for guides or any other UI |
+| Native review guides: v2 guides for local changes (commit pair, staged, working tree) | Launching the desktop app, as a fallback or otherwise |
+| | Opening an in-progress review in the desktop app |
 
 ## 3. Prerequisites
 
@@ -62,7 +63,8 @@ the diff. Output is the same validated v3 `review.xml` that the self-review skil
 | `ReviewTreeView` | Side bar: changed files, comments, stale comments |
 | `StatusBar` | Active-review indicator |
 | `ConfigCommands` | Open or create the project and user YAML files |
-| `GuideLauncher` | Find and start the desktop app with a guide |
+| `GuideSession` (`guide.ts`) | Chapters, reading order and transient check state of one guided review |
+| `GuideNotes` (`guide-ui.ts`) | Read-only guide notes and slice markers in the open diff |
 
 ### 4.2 Core API used
 
@@ -82,7 +84,7 @@ Confirm signatures against the released version.
 | Apply | `applySuggestionForSessionAsync`, `resolveApplyDestination` |
 | Paths | `authorizeReviewedPath`, `rootRelativeReviewedPath`, `readReviewedContent` |
 | Attachments | `relocateAttachments`, `MAX_IMAGE_BYTES`, `MAX_REVIEW_ATTACHMENTS` |
-| Guides | `classifyGuideSource` (namespace check before launch) |
+| Guides | `loadGuideDocument`, `classifyGuideSource`, `loadGuidedLocalReview`, `partitionGuideChapters` |
 
 ## 5. Review lifecycle
 
@@ -291,31 +293,76 @@ Resolve `~` with the git extension API (`repository.state.indexChanges`).
   | `outputFormat` | Deprecated; ignored |
 
 - Reload config when either YAML file changes (file watcher).
-- The only VS Code setting: `selfReview.desktopPath` (string, empty means search `PATH`). Its
-  `markdownDescription` links to the two config commands. The Settings editor renders descriptions
-  as trusted Markdown and opens `command:` links (`settingsTree.ts`, `renderSettingMarkdown`).
+- The extension contributes no VS Code settings. `selfReview.desktopPath` was removed with the desktop
+  launcher. It reads `diffEditor.renderSideBySide` (see §11).
 - Commands `selfReview.openProjectConfig` and `selfReview.openUserConfig` open the file, creating
   it from a commented template when it is missing. The side bar gear runs a quick pick of both.
 
-## 11. Guide launcher
+## 11. Native review guides
 
-- `selfReview.openGuide` from the Command Palette (file picker) and `explorer/context` with
-  `resourceExtname == .xml`.
-- Before launching, read the file within `MAX_GUIDE_BYTES` and confirm it is a guide
-  (`classifyGuideSource`). Otherwise show "Not a self-review guide".
-- Find the binary: `selfReview.desktopPath`, else `self-review` on `PATH` (Homebrew installs it on
-  macOS and Linux). VS Code started from the macOS Dock may not see Homebrew's `PATH`
-  **(unverified)**; the setting covers it.
-- Spawn detached with an argv array `[guidePath]` and `cwd` set to the repository root. Never use
-  a shell.
-- If the binary is missing, show the Homebrew install commands from the README and a link to the
-  user guide.
+A guide is a v2 walkthrough file (`review.guide.xml`). The extension opens it in VS Code. It never
+starts the desktop app.
+
+### 11.1 Opening
+
+- `selfReview.openGuide` ("Open Review Guide") runs from the Command Palette (file picker) and from
+  `explorer/context` with `resourceExtname == .xml`. The file must be a local `file:` URI.
+- `readGuide` loads the file through core's `loadGuideDocument` within its size limit. It refuses a
+  guide that is also the review output file, and a guide that pins a remote snapshot
+  (`classifyGuideSource` returns `remote`). Only a pinned commit pair, staged changes or working-tree
+  changes open. Version 1 guides do not open.
+- The diff is the one the guide pins, loaded through core's `loadGuidedLocalReview`. It is fixed for
+  the review, so source widening does not change it.
+- An active review in any workspace repository, or a saved draft of the guide's repository that is
+  not restored, blocks opening a guide. The error names the repository and tells the user to
+  finish, discard or restore first.
+- Finish refuses to write the review over the guide file, also when `output-file` changes to it
+  during the review. The review and its comments stay.
+- `--staged` and `--cached` in a guide count as one flag, so the recorded source stays a single
+  comparison that a draft can restore.
+- If the working tree changed since the guide was written, a warning says some notes may not match.
+
+### 11.2 Reading
+
+- The side bar tree shows the guide's overview, then each chapter with its slices, then the
+  implicit trailing chapter that core adds for changes no slice covers. Each chapter shows its check
+  progress.
+- The overview opens in the Markdown preview (`markdown.showPreview`) from a read-only
+  `self-review-guide` virtual document. The preview's default security still loads HTTPS images,
+  so the extension serves the overview inert (`inertMarkdown`). Outside code it escapes images, raw
+  HTML, math and `:::` containers. Fenced blocks keep their text but lose their info string, so no
+  preview plugin, such as the built-in Mermaid support, renders them. Inline code keeps its text.
+- A slice opens the full-file diff of its file. `GuideNotes` marks the hunks the slice owns and
+  scrolls to the first one, or to the note the user chose.
+- `selfReview.guideNext` and `selfReview.guidePrevious` step through the reading order. They show in
+  the view title while the context key `selfReview.guided` is true.
+- The user comments in the guide's diffs as in any review. A comment on another comparison is
+  refused while the guide is open. Finish and Discard end the guide.
+
+### 11.3 Notes and checks
+
+- Guide notes show as read-only threads under a separate comment controller, `selfReviewGuide`.
+  Nobody can start a thread there. Reviewer threads stay under the `selfReview` controller.
+- Notes on removed lines show on the left side of the diff. In inline mode
+  (`diffEditor.renderSideBySide` is `false`) VS Code hides that side. The extension shows one
+  information message per guide and does not work around it.
+- A note can carry a check. Tree checkboxes and the note actions `selfReview.guideCheck` and
+  `selfReview.guideUncheck` set it. Check state lives in `GuideSession` only. It is not saved in the
+  draft or in `review.xml`.
+- A check belongs to its note's place in the guide: group, path, side, line and repeat. The current
+  stop belongs to its slice's group, path, description and repeat. A refresh that drops another
+  chapter keeps both.
+- Threads and markers show only while the slice's diff is the active tab of its group. They hide
+  while another tab is in front and come back with it. VS Code shows threads in every editor of
+  their URI. For a working-tree guide the right side is the file on disk, so they also show in other
+  editors of that file while the diff is in front.
+- Guide text is untrusted. Notes and tree items show it as plain text, never as Markdown or HTML.
 
 ## 12. Security and runtime rules
 
 Inherited from self-review's runtime guarantees:
 
-- Spawn git and the desktop app with argv arrays, never shell strings. Git runs only through core.
+- Spawn git with argv arrays, never shell strings. Git runs only through core. The extension starts no other process.
 - Every review write goes through `publishReview`. The only other writes are: Apply through core,
   the extension's own storage, and config templates the user asked to create.
 - Treat review XML, comment bodies and guides as untrusted:
@@ -395,7 +442,7 @@ Each step ends with tests passing and a usable extension.
 8. **Images.** Paste provider, attach button, storage, publication of assets.
 9. **Review-level comments.** Needs the core release (§3).
 10. **Apply.** Suggestion rendering and Apply with the dirty-document refusal.
-11. **Settings and guide launcher.** Config commands, templates, desktop detection and launch.
+11. **Settings and native review guides.** Config commands, templates, and the guide session, tree, overview, notes and checks (§11).
 12. **Release.** Marketplace and Open VSX publishing, README, CHANGELOG.
 
 ## 15. Testing
