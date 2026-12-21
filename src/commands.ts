@@ -2,8 +2,7 @@ import * as v from 'vscode';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
-import { classifyGuideSource, loadGuideDocument, parseReviewXml } from '@self-review/core';
+import { parseReviewXml } from '@self-review/core';
 export const userConfig = join(homedir(), '.config', 'self-review', 'config.yaml');
 export const projectConfig = (root: string) => join(root, '.self-review.yaml');
 export async function openConfig(path: string) {
@@ -31,33 +30,6 @@ export async function openConfig(path: string) {
 }
 export async function pickXml() {
   return (await v.window.showOpenDialog({ filters: { XML: ['xml'] } }))?.[0];
-}
-export async function guide(root: string, uri?: v.Uri) {
-  const path = (uri ?? (await pickXml()))?.fsPath;
-  if (!path) return;
-  try {
-    classifyGuideSource(await loadGuideDocument(path), path);
-  } catch {
-    throw Error('Not a Self Review guide');
-  }
-  const app = v.workspace.getConfiguration('selfReview').get<string>('desktopPath') || 'self-review';
-  const child = spawn(app, [path], { detached: true, stdio: 'ignore', cwd: root });
-  child.on('spawn', () => child.unref());
-  child.on('error', async (e) => {
-    const command =
-      process.platform === 'darwin'
-        ? 'brew install --cask e0ipso/self-review/self-review'
-        : 'brew install e0ipso/self-review/self-review';
-    if (
-      await v.window.showErrorMessage(
-        'Could not launch Self Review (' + e.message + '). Set selfReview.desktopPath or run ' + command,
-        'User guide',
-      )
-    )
-      await v.env.openExternal(
-        v.Uri.parse('https://github.com/e0ipso/self-review/blob/main/docs/user-guide.md'),
-      );
-  });
 }
 
 /**

@@ -1,5 +1,6 @@
 import { it, expect, afterEach, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -7,7 +8,7 @@ import * as core from '@self-review/core';
 import { capture, exportNote, mapLine, Note, shift, verify } from '../src/model';
 import { gitRef, gitlensRef, sourceFor, resolveSource, load } from '../src/source';
 import { Review } from '../src/review';
-import { GuideSession } from '../src/guide';
+import { GuideSession, readGuide } from '../src/guide';
 import type { DiffFile, ReviewGuide } from '@self-review/types';
 
 const dirs: string[] = [];
@@ -36,7 +37,7 @@ function fixture() {
   write('one\nthree\n');
   git('commit', '-qam', 'Update');
   write('one\nfour\n');
-  const review = () =>
+  const review = (warn?: (message: string) => void) =>
     new Review(
       root,
       storage,
@@ -44,6 +45,8 @@ function fixture() {
       (e) => {
         throw e;
       },
+      undefined,
+      warn,
     );
   return { root, git, write, first, review };
 }
@@ -403,4 +406,195 @@ it('orders guide stops and keeps checks by note occurrence across rebuilds', () 
   session.end();
   expect(session.stops).toEqual([]);
   expect(session.isChecked(one.id)).toBe(false);
+});
+
+function guideXml(provenance: string) {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<guide xmlns="urn:self-review-guide:v2" ${provenance}>
+  <overview>Why the price changes.</overview>
+  <group name="Pricing">
+    <rationale>Start with the price.</rationale>
+    <slice path="price.ts"><description>Changes the second line.</description></slice>
+  </group>
+</guide>`;
+}
+/** The uncommitted-guide fingerprint, computed as the self-review-guide skill does. */
+function fingerprint(root: string, args: string[]) {
+  const diff = execFileSync(
+    'git',
+    [
+      ...['-c', 'core.quotePath=true', 'diff', '--no-color', '--no-ext-diff', '--no-textconv'],
+      ...['--binary', '--full-index', '--no-renames', '--diff-algorithm=myers', '-U3'],
+      ...['--src-prefix=a/', '--dst-prefix=b/', ...args],
+    ],
+    { cwd: root },
+  );
+  return createHash('sha256').update(diff).digest('hex');
+}
+async function openGuide(r: Review, path: string) {
+  const { guide, source } = await readGuide(path, join(r.root, 'review.xml'));
+  await r.startGuide(path, guide, source);
+}
+
+it('refuses invalid, unpinned, v1, remote and output guides before loading them', async () => {
+  const dir = temp(),
+    sha = 'a'.repeat(40);
+  const refused = async (name: string, xml: string, output = join(dir, 'review.xml')) => {
+    writeFileSync(join(dir, name), xml);
+    return readGuide(join(dir, name), output).then(
+      () => '',
+      (e: Error) => e.message,
+    );
+  };
+  expect(await refused('bad.xml', '<guide xmlns="urn:self-review-guide:v2"><group')).toMatch(
+    /^Invalid guide .*bad\.xml/,
+  );
+  expect(
+    await refused(
+      'v1.xml',
+      `<guide xmlns="urn:self-review-guide:v1" base-sha="${sha}" head-sha="${sha}"></guide>`,
+    ),
+  ).toMatch(/^Invalid guide .*v1\.xml.*v2 schema/);
+  expect(await refused('loose.xml', guideXml(''))).toMatch(/does not pin its diff/);
+  expect(
+    await refused(
+      'remote.xml',
+      guideXml(
+        `remote-url="https://github.com/o/r/pull/1" remote-base-sha="${sha}" remote-head-sha="${sha}"`,
+      ),
+    ),
+  ).toMatch(/PR\/MR.*local changes only/);
+  const pinned = guideXml(`base-sha="${sha}" head-sha="${'b'.repeat(40)}"`);
+  expect(await refused('out.xml', pinned, join(dir, 'out.xml'))).toMatch(/output file/);
+  expect((await readGuide(join(dir, 'out.xml'), join(dir, 'review.xml'))).source).toEqual({
+    kind: 'local-committed',
+    baseSha: sha,
+    headSha: 'b'.repeat(40),
+    repository: undefined,
+  });
+});
+
+it('reviews a pinned commit pair on both sides after HEAD moves and keeps it on refresh', async () => {
+  const { git, write, first, review } = fixture();
+  const second = git('rev-parse', 'HEAD');
+  git('commit', '-qam', 'Third');
+  write('one\nsix\n');
+  const path = join(temp(), 'guide.xml');
+  writeFileSync(path, guideXml(`base-sha="${first}" head-sha="${second}"`));
+  const r = review();
+  await openGuide(r, path);
+  expect([r.base, r.right]).toEqual([first, second]);
+  expect((await r.content(r.files[0], 'old'))[1]).toBe('two');
+  expect((await r.content(r.files[0], 'new'))[1]).toBe('three');
+  expect(r.guide?.stops).toEqual([{ kind: 'overview' }, { kind: 'slice', chapter: 0, slice: 0 }]);
+  // Ordinary widening never changes a guided comparison.
+  await r.reload({ base: 'HEAD', right: undefined });
+  expect([r.base, r.right]).toEqual([first, second]);
+  expect(r.state().source).toMatchObject({ gitDiffArgs: first + ' ' + second });
+  const session = r.guide!;
+  await r.end();
+  expect(r.guide).toBeUndefined();
+  expect(session.stops).toEqual([]);
+});
+
+it('reviews a staged guide against the index and warns about a stale fingerprint', async () => {
+  const { git, write, review } = fixture();
+  const head = git('rev-parse', 'HEAD');
+  git('add', 'price.ts');
+  write('one\nfive\n');
+  const path = join(temp(), 'guide.xml');
+  writeFileSync(
+    path,
+    guideXml(`git-diff-args="--staged" base-sha="${head}" diff-fingerprint="${'c'.repeat(64)}"`),
+  );
+  const warn = vi.fn();
+  const r = review(warn);
+  await openGuide(r, path);
+  expect([r.base, r.right]).toEqual([head, '']);
+  expect((await r.content(r.files[0], 'new'))[1]).toBe('four');
+  expect(r.state().source).toMatchObject({ gitDiffArgs: '--staged ' + head });
+  expect(warn).toHaveBeenCalledOnce();
+  expect(warn.mock.calls[0][0]).toContain(core.GUIDE_WORKING_TREE_CHANGED);
+  await r.end();
+});
+
+it('reviews a working-tree guide from its base, then warns once when the tree drifts', async () => {
+  const { root, write, first, review } = fixture();
+  // The guide sits untracked in the repository and stays out of the fingerprint.
+  const path = join(root, 'review.guide.xml');
+  writeFileSync(path, guideXml(`base-sha="${first}" diff-fingerprint="${fingerprint(root, [first])}"`));
+  const warn = vi.fn();
+  const r = review(warn);
+  await openGuide(r, path);
+  expect(warn).not.toHaveBeenCalled();
+  expect([r.base, r.right]).toEqual([first, undefined]);
+  expect((await r.content(r.file('price.ts')!, 'old'))[1]).toBe('two');
+  expect((await r.content(r.file('price.ts')!, 'new'))[1]).toBe('four');
+  write('new\n', 'extra.ts');
+  await r.reload();
+  expect(warn).toHaveBeenCalledOnce();
+  expect(r.drift).toBe(true);
+  // The refresh rebuilt the chapters with the new untracked file.
+  expect(r.guide!.chapters.at(-1)!.slices.map((s) => s.file.newPath)).toContain('extra.ts');
+  await r.reload();
+  expect(warn).toHaveBeenCalledOnce();
+  expect(readFileSync(path, 'utf8')).toContain('urn:self-review-guide:v2');
+  // A superseded refresh is ignored, not reported.
+  const superseded = r.reload();
+  const latest = r.reload();
+  await expect(superseded).rejects.toMatchObject({ name: 'AbortError' });
+  await latest;
+  expect(r.base).toBe(first);
+  await r.end();
+});
+
+it('keeps an active review or saved draft and leaves no draft for a guide without feedback', async () => {
+  const { root, git, review } = fixture();
+  const head = git('rev-parse', 'HEAD');
+  const path = join(temp(), 'guide.xml');
+  writeFileSync(path, guideXml(`base-sha="${head}" diff-fingerprint="${'c'.repeat(64)}"`));
+  const r = review(() => {});
+  await r.start();
+  r.model.add('Keep this comment', 'task');
+  await r.flush();
+  await expect(openGuide(r, path)).rejects.toThrow(/review is in progress.*Finish.*Discard/);
+  expect(r.base).toBe('HEAD');
+  expect(r.guide).toBeUndefined();
+  expect(r.model.notes.map((n) => n.body)).toEqual(['Keep this comment']);
+  // The same repository after a restart, with the draft not yet restored.
+  const later = review(() => {});
+  await expect(openGuide(later, path)).rejects.toThrow(/saved review/);
+  expect(later.base).toBeUndefined();
+  expect(r.draft.exists).toBe(true);
+  await r.end();
+
+  const guided = review(() => {});
+  await openGuide(guided, path);
+  await guided.flush();
+  expect(guided.draft.exists).toBe(false);
+  guided.model.add('Fix', 'task', 'price.ts', { side: 'new', start: 2, end: 2 });
+  await guided.flush();
+  expect(guided.draft.exists).toBe(true);
+  guided.model.notes = [];
+  await guided.flush();
+  expect(guided.draft.exists).toBe(false);
+  await guided.end();
+  expect(existsSync(join(root, 'review.xml'))).toBe(false);
+});
+
+it('ignores the repository hint of a guide whose commits are not in the workspace repository', async () => {
+  const { review } = fixture();
+  const other = fixture();
+  // Identical fixtures share commit IDs, so give the other repository its own commit.
+  other.git('commit', '-qam', 'Only in the other repository');
+  const head = other.git('rev-parse', 'HEAD');
+  const path = join(temp(), 'guide.xml');
+  writeFileSync(
+    path,
+    guideXml(`repository="${other.root}" base-sha="${other.first}" head-sha="${head}"`),
+  );
+  const r = review();
+  await expect(openGuide(r, path)).rejects.toThrow(/commits not found/);
+  expect(r.base).toBeUndefined();
+  expect(r.guide).toBeUndefined();
 });

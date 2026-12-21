@@ -3,6 +3,7 @@ import * as core from '@self-review/core';
 import { randomUUID } from 'node:crypto';
 import { join, relative, sep, basename, dirname } from 'node:path';
 import { Review } from './review';
+import { readGuide } from './guide';
 import { Images } from './images';
 import { UI, Display } from './ui';
 import { capture, fence, linesOf, mapLine, pathOf, shift, verify } from './model';
@@ -11,7 +12,6 @@ import type { Side } from './source';
 import {
   copyApplyPrompt,
   copySavedReviewPrompt,
-  guide,
   openConfig,
   pickXml,
   projectConfig,
@@ -154,6 +154,7 @@ export async function activate(context: v.ExtensionContext) {
         v.workspace.textDocuments
           .find((d) => d.uri.scheme === 'file' && d.uri.fsPath === join(root, path) && d.isDirty)
           ?.getText(),
+      (message) => void v.window.showWarningMessage('Self Review: ' + message),
     );
     reviews.push(r);
     const config = () => {
@@ -290,13 +291,18 @@ export async function activate(context: v.ExtensionContext) {
     if (!cat) throw new v.CancellationError();
     if (!r.base && !(await start(r, s.base, undefined, false, s.right))) throw new v.CancellationError();
     const different = r.base !== s.base || r.right !== s.right;
+    if (different && r.guide)
+      throw Error(
+        `This guided review compares ${r.label}. Comment in the guide's diffs, or finish or discard the guided review first.`,
+      );
     if (different && r.model.notes.length)
       throw Error(
         s.lens
           ? 'Finish or discard the current review before commenting on another comparison. GitLens compares each file at the commit that last changed it, so compare revisions from the Git graph to review several files together.'
           : 'Finish or discard the current review before commenting on another comparison.',
       );
-    if (s.untracked) r.extra.add(s.path);
+    // A guide's diff already holds the untracked files it covers.
+    if (s.untracked && !r.guide) r.extra.add(s.path);
     if (different || s.untracked || !r.file(s.path)) await r.reload(s);
     const f = r.file(s.path);
     if (!f) throw Error('This file is outside the review. Check your ignore rules and limits.');
@@ -538,8 +544,17 @@ export async function activate(context: v.ExtensionContext) {
     if (option) await v.commands.executeCommand('selfReview.open' + option + 'Config');
   });
   command('openGuide', async (uri?: v.Uri) => {
-    const r = await choose(uri);
-    if (r) await guide(r.root, uri);
+    const file = uri ?? (await pickXml());
+    if (!file) return;
+    if (file.scheme !== 'file') throw Error('Select a local guide file.');
+    const r = await choose(file);
+    if (!r) return;
+    const output = core.resolveOutputTarget(null, r.loaded, r.root).path;
+    const { guide, source } = await readGuide(file.fsPath, output);
+    await r.startGuide(file.fsPath, guide, source);
+    await v.commands.executeCommand('selfReview.files.focus');
+    const first = r.guide?.stops.find((stop) => stop.kind === 'slice');
+    if (first) await ui.openStop(r, first);
   });
   register(
     v.workspace.onDidSaveTextDocument((d) => {

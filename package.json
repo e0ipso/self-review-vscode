@@ -132,7 +132,7 @@
       },
       {
         "command": "selfReview.openGuide",
-        "title": "Open Guide in Self Review",
+        "title": "Open Review Guide",
         "category": "Self Review"
       },
       {
@@ -368,18 +368,7 @@
         "view": "selfReview.files",
         "contents": "Add a comment in a Git diff to start reviewing.\n[Start Review](command:selfReview.start)\n[Resume Review…](command:selfReview.resume)"
       }
-    ],
-    "configuration": {
-      "title": "Self Review",
-      "properties": {
-        "selfReview.desktopPath": {
-          "type": "string",
-          "scope": "machine",
-          "default": "",
-          "markdownDescription": "Path to the desktop app for guides. Leave empty to search PATH. Edit [project settings](command:selfReview.openProjectConfig) or [user settings](command:selfReview.openUserConfig) for reviews."
-        }
-      }
-    }
+    ]
   },
   "scripts": {
     "build": "node build.cjs",

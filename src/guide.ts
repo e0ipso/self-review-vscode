@@ -1,9 +1,38 @@
-import { partitionGuideChapters, reconcileGuide } from '@self-review/core';
+import {
+  classifyGuideSource,
+  GuideModeError,
+  loadGuideDocument,
+  partitionGuideChapters,
+  reconcileGuide,
+} from '@self-review/core';
 import type { GuideChapter, GuideChapterNote, GuideChapterSlice, GuideSource } from '@self-review/core';
 import type { DiffFile, ReviewGuide } from '@self-review/types';
 
 /** A guide source this extension can load: a pinned commit pair, or staged or working-tree changes. */
 export type LocalGuideSource = Extract<GuideSource, { kind: 'local-committed' | 'local-uncommitted' }>;
+
+/**
+ * Reads and validates a v2 guide within core's size budget, without running git.
+ * Refuses a guide that pins a remote snapshot or that is also the review output file.
+ */
+export async function readGuide(path: string, outputPath: string) {
+  let guide: ReviewGuide;
+  try {
+    guide = await loadGuideDocument(path, { outputPath });
+  } catch (e) {
+    if (e instanceof GuideModeError && e.code === 'guide-is-output')
+      throw Error(
+        `Refusing guide ${path}: it is also the review output file. Set another output-file in the Self Review configuration.`,
+      );
+    throw e;
+  }
+  const source = classifyGuideSource(guide, path);
+  if (source.kind === 'remote')
+    throw Error(
+      `Refusing guide ${path}: it pins a PR/MR snapshot. Self Review for VS Code opens guides for local changes only.`,
+    );
+  return { guide, source };
+}
 
 /** One step of the reading order. Slice stops index into `GuideSession.chapters`. */
 export type GuideStop = { kind: 'overview' } | { kind: 'slice'; chapter: number; slice: number };

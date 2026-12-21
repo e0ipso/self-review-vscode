@@ -2,6 +2,7 @@ import * as v from 'vscode';
 import { join, basename } from 'node:path';
 import type { DiffFile, Reply } from '@self-review/types';
 import { fence, Note, pathOf } from './model';
+import type { GuideStop } from './guide';
 import type { Images } from './images';
 import type { Review } from './review';
 export const uriFor = (root: string, path: string, ref?: string) => {
@@ -264,6 +265,11 @@ export class UI implements v.TreeDataProvider<Node> {
       );
       if (thread?.range) editor?.revealRange(thread.range, v.TextEditorRevealType.InCenter);
     }
+  }
+  /** Opens one stop of a guided review. A slice opens the side-by-side diff of its file. */
+  async openStop(r: Review, stop: GuideStop) {
+    const slice = r.guide?.slice(stop);
+    if (slice) await this.open(r, slice.file);
   }
   dispose() {
     this.tree.dispose();

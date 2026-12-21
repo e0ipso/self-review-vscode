@@ -1,11 +1,28 @@
 import * as core from '@self-review/core';
-import type { DiffFile, ReviewState } from '@self-review/types';
+import type { DiffFile, ReviewGuide, ReviewState } from '@self-review/types';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { GuideSession } from './guide';
+import type { LocalGuideSource } from './guide';
 import { capture, CommentModel, linesOf, Note, pathOf, verify } from './model';
-import { load, resolveSource } from './source';
+import { load, loadGuide, resolveSource } from './source';
+
+type Loaded = Awaited<ReturnType<typeof loadGuide>>;
+// A load that a newer one superseded fails as an AbortError, whatever core threw while stopping.
+function settle<T>(loading: Promise<T>, signal: AbortSignal) {
+  return loading.then(
+    (result) => {
+      signal.throwIfAborted();
+      return result;
+    },
+    (e: unknown) => {
+      signal.throwIfAborted();
+      throw e;
+    },
+  );
+}
 
 function metadata(notes: Note[]) {
   return notes.map(({ anchor, stale, outcome }) => ({ anchor, stale, outcome }));
@@ -89,6 +106,10 @@ export class Review {
   base?: string;
   right?: string;
   extra = new Set<string>();
+  /** The guide of a guided review. It fixes the comparison until the review ends. */
+  guide?: GuideSession;
+  /** True once a load found the working tree changed since the guide was written. */
+  drift = false;
   loaded: core.LoadedConfig;
   private abort?: AbortController;
   private timer?: NodeJS.Timeout;
@@ -99,6 +120,7 @@ export class Review {
     public render: () => void,
     public error: (e: unknown) => void,
     public dirty: (path: string) => string | undefined = () => undefined,
+    public warn: (message: string) => void = error,
   ) {
     this.loaded = core.loadConfigWithProvenance({ cwd: root });
     this.model = new CommentModel(() => this.changed());
@@ -130,8 +152,10 @@ export class Review {
     );
   }
   async flush() {
-    if (this.base)
-      await this.draft.save(this.state(), this.model.notes, this.base, this.session.attachmentOrigins);
+    if (!this.base) return;
+    // A guide read without feedback leaves nothing to restore.
+    if (this.guide && !this.model.notes.length) return this.draft.clear();
+    await this.draft.save(this.state(), this.model.notes, this.base, this.session.attachmentOrigins);
   }
   schedule() {
     if (!this.base || this.busy) return;
@@ -154,17 +178,53 @@ export class Review {
     const result = await core.readReviewedContent(session, path, side, { signal: this.abort?.signal });
     return result.ok ? linesOf(result.content.toString()) : [];
   }
+  private restart() {
+    clearTimeout(this.timer);
+    this.abort?.abort();
+    return (this.abort = new AbortController()).signal;
+  }
   async reload(source = { base: this.base, right: this.right }) {
     const { base, right } = source;
     if (!base) return;
-    clearTimeout(this.timer);
-    this.abort?.abort();
-    const controller = (this.abort = new AbortController()),
-      { signal } = controller;
-    const result = await load(this.root, base, this.extra, signal, right);
-    signal.throwIfAborted();
-    if (result.diagnostics.length) {
-      const reason = result.diagnostics.join('\n');
+    const signal = this.restart(),
+      guide = this.guide;
+    // A guide fixes the comparison, so source widening never changes it.
+    const result = await settle(
+      guide
+        ? loadGuide(this.root, guide, signal)
+        : load(this.root, base, this.extra, signal, right).then((r) => ({ ...r, base, right })),
+      signal,
+    );
+    await this.commit(result, signal, guide);
+  }
+  /**
+   * Starts a review of the diff a guide pins. Refuses while a review or a saved
+   * draft exists, and changes nothing when loading fails.
+   */
+  async startGuide(path: string, guide: ReviewGuide, source: LocalGuideSource) {
+    const name = basename(this.root);
+    if (this.base)
+      throw Error(
+        `A review is in progress in ${name}. Finish or discard it (Self Review: Finish Review or Discard Review), then open the guide again.`,
+      );
+    if (this.draft.exists)
+      throw Error(
+        `A saved review for ${name} is waiting. Restore it with Self Review: Start Review, then finish or discard it before opening a guide.`,
+      );
+    const signal = this.restart(),
+      request = { path, guide, source };
+    const result = await settle(loadGuide(this.root, request, signal), signal).catch((e: unknown) => {
+      if (signal.aborted) throw Error('Opening the guide was cancelled because another review started.');
+      throw e;
+    });
+    await this.commit(result, signal, new GuideSession({ ...request, files: result.files }));
+  }
+  private async commit(result: Loaded, signal: AbortSignal, guide?: GuideSession) {
+    const { base, right } = result;
+    const drift = result.diagnostics.includes(core.GUIDE_WORKING_TREE_CHANGED);
+    const diagnostics = result.diagnostics.filter((d) => d !== core.GUIDE_WORKING_TREE_CHANGED);
+    if (diagnostics.length) {
+      const reason = diagnostics.join('\n');
       if (this.busy || !result.files.length) throw Error(reason);
       this.error(reason);
     }
@@ -182,6 +242,16 @@ export class Review {
     this.loaded = result.loaded;
     this.base = base;
     this.right = right;
+    if (guide && guide !== this.guide) {
+      this.guide = guide;
+      guide.onDidChange(() => this.render());
+    } else guide?.rebuild(result.files);
+    if (drift && !this.drift)
+      this.warn(
+        core.GUIDE_WORKING_TREE_CHANGED +
+          ' The review shows the current changes, so some guide notes may not match them.',
+      );
+    this.drift ||= drift;
     for (const n of this.model.notes) {
       if (!n.filePath) continue;
       const file = this.file(n.filePath);
@@ -245,6 +315,10 @@ export class Review {
     this.model.notes = [];
     this.extra.clear();
     this.session = core.createReviewSession();
+    const guide = this.guide;
+    this.guide = undefined;
+    this.drift = false;
+    guide?.end();
     this.render();
     await this.draft.clear();
   }
