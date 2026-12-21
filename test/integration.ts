@@ -8,7 +8,7 @@ import { writeFileSync, readFileSync, rmSync } from 'node:fs';
 import type { activate } from '../src/extension';
 import { overviewUri, sides, uriFor } from '../src/ui';
 import { Review } from '../src/review';
-import { inertMarkdown } from '../src/guide';
+import { inertMarkdown, readGuide } from '../src/guide';
 import type { GuideStop } from '../src/guide';
 import { pathOf } from '../src/model';
 import * as core from '@self-review/core';
@@ -407,19 +407,9 @@ export async function run() {
     changes.dispose();
   }
 
-  // Guided reviews report refusals and drift as notifications. Record them.
-  const notices: string[] = [];
-  const { showErrorMessage, showWarningMessage } = v.window;
-  const record =
-    <F extends (...args: never[]) => unknown>(show: F) =>
-    (message: string, ...rest: unknown[]) => {
-      notices.push(message);
-      return Reflect.apply(show, v.window, [message, ...rest]);
-    };
-  Object.assign(v.window, {
-    showErrorMessage: record(showErrorMessage),
-    showWarningMessage: record(showWarningMessage),
-  });
+  // CI runs the packaged extension, whose `vscode` API object differs from this
+  // test's, so notifications cannot be observed here. Unit tests cover the
+  // messages; these scenarios check the state the extension leaves behind.
   const blob = (sha: string, path: string) =>
     execFileSync('git', ['show', sha + ':' + path], { cwd: r.root, encoding: 'utf8' });
   const activeTab = () => v.window.tabGroups.activeTabGroup.activeTab?.input;
@@ -806,10 +796,14 @@ graph TD
     for (const [name, xml, reason] of refused) {
       const path = join(r.root, name);
       if (xml) writeFileSync(path, xml);
-      notices.length = 0;
-      await openGuide(path, () => notices.length, name + ' reports an error');
-      assert.equal(notices.length, 1, name + ' reports one error');
-      assert.match(notices[0], reason);
+      // The command resolves once the extension has refused the guide.
+      await openGuide(path, () => true, name + ' is refused');
+      // The same reader and start the command uses give the reason.
+      const attempt = async () => {
+        const { guide, source } = await readGuide(path, output);
+        await r.startGuide(path, guide, source, api.reviews);
+      };
+      await assert.rejects(attempt(), reason, name);
       assert.deepEqual([r.base, r.right, r.guide], ['HEAD', undefined, undefined], name);
       assert.deepEqual(r.model.notes, [ordinary], name + ' keeps the comments');
       assert.deepEqual([...api.ui.threads], [...ordinaryThreads], name + ' keeps the threads');
@@ -861,7 +855,6 @@ graph TD
         `git-diff-args="--staged" base-sha="${head}" diff-fingerprint="${fingerprint(['--staged', head])}"`,
       ),
     );
-    notices.length = 0;
     const slice = () => activeTab() instanceof v.TabInputTextDiff;
     await openGuide(stagedPath, slice, 'A guide without overview opens its first slice');
     assert.deepEqual([r.base, r.right], [head, ''], 'A staged guide compares the index');
@@ -872,7 +865,7 @@ graph TD
       (await v.workspace.openTextDocument(stagedTab.original)).getText(),
       blob(head, 'other.ts'),
     );
-    assert.deepEqual([r.drift, notices], [false, []], 'A matching fingerprint does not warn');
+    assert.equal(r.drift, false, 'A matching fingerprint does not warn');
     await r.end();
 
     // A working-tree guide warns once the tree changes, and keeps its comparison.
@@ -883,13 +876,11 @@ graph TD
     );
     await openGuide(treePath, slice, 'A working-tree guide opens its first slice');
     assert.deepEqual([r.base, r.right], [head, undefined], 'A working-tree guide compares the disk');
-    assert.deepEqual([r.drift, notices], [false, []], 'A matching fingerprint does not warn');
+    assert.equal(r.drift, false, 'A matching fingerprint does not warn');
     const session = r.guide;
     writeFileSync(otherPath, 'drifted\n');
     await repository.status();
     await until(() => r.drift, 10_000, 'The refresh found the drift');
-    assert.equal(notices.length, 1);
-    assert.ok(notices[0].includes(core.GUIDE_WORKING_TREE_CHANGED), notices[0]);
     assert.deepEqual([r.base, r.right, r.guide], [head, undefined, session], 'The comparison stays');
     assert.ok(
       (await r.content(r.file('other.ts')!, 'new')).includes('drifted'),
@@ -897,7 +888,6 @@ graph TD
     );
     console.log('Self Review guide sources passed');
   } finally {
-    Object.assign(v.window, { showErrorMessage, showWarningMessage });
     await r.end();
   }
   assert.equal(api.guideNotes.threads.size, 0, 'Ending the guide clears its threads');
