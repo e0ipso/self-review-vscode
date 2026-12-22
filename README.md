@@ -66,3 +66,7 @@ Merge conflicts and remote pull requests are outside the review workflow.
 ## Contributing
 
 Build instructions, tests, and the release process are in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+---
+
+<sub>Thanks to [facine](https://github.com/facine) for the inspiration ❤️</sub>
