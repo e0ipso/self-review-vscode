@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.0.1](https://github.com/e0ipso/self-review-vscode/compare/v1.0.0...v1.0.1) (2026-12-31)
+
+### Bug Fixes
+
+* keep an applied suggestion's comment on its line ([#7](https://github.com/e0ipso/self-review-vscode/issues/7)) ([04cfff8](https://github.com/e0ipso/self-review-vscode/commit/04cfff8015b5d1d8ac44cced2a0c205ecdba14a9)), closes [#6](https://github.com/e0ipso/self-review-vscode/issues/6)
+
 ## [1.0.0](https://github.com/e0ipso/self-review-vscode/compare/v0.5.1...v1.0.0) (2026-12-21)
 
 ### ⚠ BREAKING CHANGES
