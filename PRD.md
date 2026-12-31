@@ -269,6 +269,8 @@ Resolve `~` with the git extension API (`repository.state.indexChanges`).
 - The Apply action in `comments/comment/title` is shown when the comment has a new-side suggestion
   on a reviewed path. It calls `applySuggestionForSessionAsync` and shows the outcome under the
   comment.
+- After a successful Apply, anchor the comment to the proposed lines, or to a neighbor line when the
+  suggestion deletes code, and hide the Apply action.
 - Refuse when the target document has unsaved changes, and say so. Core's checks still apply: path
   membership, exact original-code match, safe regular file, and atomic replace (PRD 5.4.8).
 

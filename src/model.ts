@@ -5,6 +5,8 @@ import { REVIEW_LEVEL_FILE_PATH } from '@self-review/core';
 
 export type Anchor = { lines: string[]; before: string[]; after: string[]; stale: boolean };
 export type Note = ReviewComment & { anchor?: Anchor; stale?: boolean; outcome?: string };
+/** Outcome of a suggestion that is in the file. Applying it again could change other code. */
+export const APPLIED = 'Applied';
 export const pathOf = (f: DiffFile) => f.newPath || f.oldPath;
 export const linesOf = (text: string) => text.replace(/\r\n/g, '\n').split('\n');
 export function capture(lines: string[], r: LineRange): Anchor {
@@ -52,6 +54,25 @@ export function verify(n: Note, lines: string[]) {
   n.stale = a.stale = best < 0;
   r.start = best < 0 ? Math.max(1, Math.min(lines.length, r.start)) : best + 1;
   r.end = best < 0 ? r.start : r.start + a.lines.length - 1;
+}
+/** Moves the anchor to the code an applied suggestion wrote, or to a neighbor line after a deletion. */
+export function replaceAnchor(n: Note, proposedCode: string) {
+  const r = n.lineRange;
+  if (!r || !n.anchor) return;
+  let { lines, before, after } = n.anchor;
+  if (proposedCode) {
+    // Core treats one final line break as the end of the proposal, not as an empty line.
+    lines = linesOf(proposedCode.replace(/\r?\n$/, ''));
+  } else if (before.length) {
+    lines = before.slice(-1);
+    before = before.slice(0, -1);
+    r.start = Math.max(1, r.start - 1);
+  } else {
+    lines = [after[0] ?? ''];
+    after = after.slice(1);
+  }
+  n.anchor = { lines, before, after, stale: false };
+  r.end = r.start + lines.length - 1;
 }
 export function fence(text: string, language = '') {
   let size = 3;

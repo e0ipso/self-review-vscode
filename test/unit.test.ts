@@ -5,7 +5,7 @@ import { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync } from 'no
 import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import * as core from '@self-review/core';
-import { capture, exportNote, mapLine, Note, shift, verify } from '../src/model';
+import { capture, exportNote, linesOf, mapLine, Note, replaceAnchor, shift, verify } from '../src/model';
 import { gitRef, gitlensRef, sourceFor, resolveSource, load } from '../src/source';
 import { Review } from '../src/review';
 import { GuideSession, inertMarkdown, layoutSlice, readGuide } from '../src/guide';
@@ -216,6 +216,47 @@ it('applies a matching suggestion through the reviewed session', async () => {
   expect(result.status).toBe('applied');
   expect(readFileSync(join(root, 'price.ts'), 'utf8')).toContain('five');
   await r.end();
+});
+it.each([
+  ['a replacement', 'five', 2, 2, 'one\nfive\nlast\n'],
+  ['more lines than it replaces', 'five\nsix\n', 2, 3, 'one\nfive\nsix\nlast\n'],
+  ['a deletion', '', 1, 1, 'one\nlast\n'],
+])('keeps an applied comment anchored to %s', async (_, proposedCode, start, end, expected) => {
+  const { root, write, review } = fixture(),
+    r = review();
+  write('one\nfour\nlast\n');
+  await r.start();
+  const n = r.model.add('Change', 'bug', 'price.ts', { side: 'new', start: 2, end: 2 });
+  n.suggestion = { originalCode: 'four', proposedCode };
+  await r.reload();
+  const result = await core.applySuggestionForSessionAsync(r.session, {
+    filePath: n.filePath,
+    lineRange: n.lineRange,
+    suggestion: n.suggestion,
+  });
+  expect(result.status).toBe('applied');
+  replaceAnchor(n, proposedCode);
+  await r.reload();
+  expect(readFileSync(join(root, 'price.ts'), 'utf8')).toBe(expected);
+  expect(n.stale).toBe(false);
+  expect(n.lineRange).toEqual({ side: 'new', start, end });
+  write('changed\n');
+  await r.reload();
+  expect(n.stale).toBe(true);
+  await r.end();
+});
+it.each([
+  ['the first line', 'one\ntwo', 'two'],
+  ['the only line', 'one\n', ''],
+  ['CRLF text', 'one\r\ntwo\r\n', 'three\r\ntwo\r\n', 'three\r\n'],
+])('reanchors after replacing %s', (_, from, to, proposed = '') => {
+  const n = anchored();
+  n.lineRange = { side: 'new', start: 1, end: 1 };
+  n.anchor = capture(linesOf(from), n.lineRange);
+  replaceAnchor(n, proposed);
+  verify(n, linesOf(to));
+  expect(n.stale).toBe(false);
+  expect(n.lineRange).toEqual({ side: 'new', start: 1, end: 1 });
 });
 
 it('retains the active review and draft after a failed Finish', async () => {

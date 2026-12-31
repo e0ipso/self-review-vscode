@@ -1,7 +1,7 @@
 import * as v from 'vscode';
 import { join, basename } from 'node:path';
 import type { DiffFile, Reply } from '@self-review/types';
-import { fence, Note, pathOf } from './model';
+import { APPLIED, fence, Note, pathOf } from './model';
 import type { GuideChapterNote } from '@self-review/core';
 import { inertMarkdown } from './guide';
 import type { GuideSession, GuideStop } from './guide';
@@ -253,6 +253,7 @@ export class UI implements v.TreeDataProvider<Node> {
       contextValue:
         root &&
         !n.stale &&
+        n.outcome !== APPLIED &&
         review.right === undefined &&
         n.suggestion &&
         n.lineRange?.side === 'new' &&
