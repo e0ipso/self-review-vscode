@@ -7,10 +7,11 @@ import { writeFileSync, readFileSync, rmSync } from 'node:fs';
 
 import type { activate } from '../src/extension';
 import { overviewUri, sides, uriFor } from '../src/ui';
+import type { Display } from '../src/ui';
 import { Review } from '../src/review';
 import { inertMarkdown, readGuide } from '../src/guide';
 import type { GuideStop } from '../src/guide';
-import { pathOf } from '../src/model';
+import { linesOf, pathOf } from '../src/model';
 import * as core from '@self-review/core';
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** Waits until `ready` holds, checking every 25 ms, and fails with `label` after `timeoutMs`. */
@@ -197,6 +198,33 @@ export async function run() {
       cwd: r.root,
       encoding: 'utf8',
     }).trim();
+  // Applying a suggestion keeps its own comment on the replacement line.
+  const unapplied = readFileSync(path, 'utf8');
+  const originalCode = linesOf(unapplied)[2];
+  const proposedCode = originalCode.replace('10', '12');
+  assert.notEqual(proposedCode, originalCode);
+  await r.start();
+  const finding = r.model.add('Raise the threshold.', 'bug', 'pricing.ts', {
+    side: 'new',
+    start: 3,
+    end: 3,
+  });
+  finding.suggestion = { originalCode, proposedCode };
+  await r.reload();
+  const applied = () =>
+    [...api.ui.threads.values()].find((t) => (t.comments[0] as Display).note === finding)!;
+  assert.equal(applied().comments[0].contextValue, 'selfReviewApply');
+  const loadedSession = r.session;
+  await v.commands.executeCommand('selfReview.apply', applied().comments[0]);
+  assert.equal(finding.outcome, 'Applied');
+  await until(() => r.session !== loadedSession, 10_000, 'diff refresh after Apply');
+  assert.equal(linesOf(readFileSync(path, 'utf8'))[2], proposedCode);
+  assert.equal(finding.stale, false);
+  assert.deepEqual(finding.lineRange, { side: 'new', start: 3, end: 3 });
+  assert.equal(applied().label, undefined);
+  assert.equal(applied().comments[0].contextValue, 'selfReview');
+  await r.end();
+  writeFileSync(path, unapplied);
   writeFileSync(join(r.root, 'other.ts'), 'before\n');
   git('add', 'other.ts');
   git('commit', '-qm', 'Other file');

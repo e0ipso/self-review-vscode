@@ -8,7 +8,17 @@ import { Images } from './images';
 import { UI, Display, GuideOverviews } from './ui';
 import { GuideNotes, setCheck } from './guide-ui';
 import type { GuideComment } from './guide-ui';
-import { capture, fence, linesOf, mapLine, pathOf, shift, verify } from './model';
+import {
+  APPLIED,
+  capture,
+  fence,
+  linesOf,
+  mapLine,
+  pathOf,
+  replaceAnchor,
+  shift,
+  verify,
+} from './model';
 import { gitRef, gitlensRef, load, pin, sourceFor, resolveSource } from './source';
 import type { Side } from './source';
 import {
@@ -492,6 +502,7 @@ export async function activate(context: v.ExtensionContext) {
   command('apply', async ({ review: r, note: n }: Display) => {
     if (r.right !== undefined || !n.suggestion || n.stale || r.busy || n.lineRange?.side !== 'new')
       return;
+    if (n.outcome === APPLIED) return;
     if (r.dirty(n.filePath) !== undefined)
       throw Error('Save ' + n.filePath + ' before applying this suggestion.');
     const result = await core.applySuggestionForSessionAsync(r.session, {
@@ -499,7 +510,8 @@ export async function activate(context: v.ExtensionContext) {
       lineRange: n.lineRange,
       suggestion: n.suggestion,
     });
-    n.outcome = result.status === 'applied' ? 'Applied' : result.detail;
+    if (result.status === 'applied') replaceAnchor(n, n.suggestion.proposedCode);
+    n.outcome = result.status === 'applied' ? APPLIED : result.detail;
     r.changed();
     r.schedule();
   });
